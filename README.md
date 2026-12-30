@@ -16,8 +16,14 @@ and VBE data use separate memory.
 UefiSeven prefers the monitor’s advertised resolution if GOP supports it.
 Otherwise it keeps the current usable firmware mode. It exposes the full
 framebuffer with its real pitch and color order. VBE/DDC can return a
-validated EDID base block from the selected output. The whole framebuffer
-must fit below 4 GiB because VBE uses a 32-bit physical address.
+validated EDID base block from the selected output. Linear VBE needs the
+visible surface, including scanline padding, to fit below 4 GiB.
+
+If no linear mode fits, UefiSeven can still offer 640×480 planar VGA on
+a supported adapter. This uses the legacy VGA aperture at `0xA0000` and
+leaves the high framebuffer in place. Both VBE tables stay empty. This
+fallback requires a reserved handler page and active VGA routing. It
+cannot provide high-resolution output or help a GPU without VGA ports.
 
 The handler normally occupies one reserved page below 640 KiB. At
 `ExitBootServices` it reads the physical output’s final mode, since the
@@ -27,8 +33,9 @@ with a fixed mode table. That fallback cannot track later mode changes.
 
 Windows 7 requests legacy mode 12h for the stop screen. On supported
 adapters the handler programs 640×480, 16-color planar VGA on that
-request. Normal startup keeps the GOP resolution. QEMU standard VGA is
-recognized automatically. See [settings](#settings-and-diagnostics) for
+request. Normal startup with a linear VBE mode keeps the GOP resolution.
+UefiSeven recognizes QEMU standard VGA automatically.
+See [settings](#settings-and-diagnostics) for
 experimental support on other VGA adapters.
 
 Int10h handler comes with a macro, when enabled before compiling, that will enable serial console output which can be used to debug the handler itself.
@@ -72,11 +79,12 @@ A missing-loader message identifies the path the firmware tried to load.
 Check the backup name in the matching row above. A successful video
 handler check only confirms that UefiSeven reached that stage.
 
-### Experimental VGA stop screens
+### Experimental VGA mode 12h
 
 Set `legacy_vga=1` in the existing `[config]` section to try mode 12h
-on a physical VGA adapter. Leave `force_fakevesa=0` to preserve any
-existing firmware handler. To revert, set `legacy_vga=0` or remove the
+for crash graphics or a high framebuffer on a physical VGA adapter.
+Leave `force_fakevesa=0` to preserve any existing firmware handler.
+To revert, set `legacy_vga=0` or remove the
 key. Neither setting changes automatic detection of QEMU standard VGA.
 
 Check `Mode 12h candidate` in the log. The opt-in requires one enabled
@@ -188,6 +196,23 @@ handler withdraws its 32-bit VBE mode. The crash test still requires a
 readable stop screen. Omit `--crash-screen` to test Notepad separately.
 With the VBE tables cleared, the Cirrus desktop test requires a 640×480
 VGA frame and the same visible text and dialog as the linear mode test.
+
+**Framebuffer above 4 GiB.** Stock QEMU 10.0 standard VGA has a 32-bit
+BAR 0. For this test only, build QEMU with
+`PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH` as the
+flags for [BAR 0 in pci_std_vga_realize](https://github.com/qemu/qemu/blob/v10.0.0/hw/display/vga-pci.c#L253).
+Put that build first on `PATH` and use OVMF 2025.02 with Q35.
+
+```sh
+python3 tests/smoke_pe31_display.py pe31.img --high-vga --screenshot high-desktop.ppm
+/usr/bin/python3 tests/smoke_pe31_display.py pe31.img --high-vga --crash-screen --screenshot high-stop.ppm
+```
+
+Both tests check that the firmware log and QEMU agree on the 64-bit
+BAR address at or above 4 GiB and that all 512 VBE bytes are zero.
+They verify Notepad and the stop screen independently. To exercise a
+nonzero low half on this setup, append `-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=64`
+and `-device pci-testdev,membar=32M` to the QEMU command via a wrapper.
 
 **Hardware limit.** This test passes with QEMU standard VGA and CSM off.
 Use `--no-vga` to repeat it with only a Bochs MMIO display. The stock

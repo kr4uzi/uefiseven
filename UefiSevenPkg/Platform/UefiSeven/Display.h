@@ -126,6 +126,11 @@ ReadGopMode (
   );
 
 BOOLEAN
+GopFrameFits (
+  IN UINT64  LastAddress
+  );
+
+BOOLEAN
 CanDescribeVbeMode (
   VOID
   );

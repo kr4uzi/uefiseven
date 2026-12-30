@@ -199,6 +199,8 @@ class Int10h(unittest.TestCase):
         for ax in (0x4f00, 0x4f01, 0x4f02, 0x4f03, 0x4f15):
             self.invoke(ax, bx=0x40f1, cx=0xf1, valid=False, expected=0x014f)
         # Losing the linear mode does not remove the verified legacy path.
+        self.assertEqual(self.invoke(0x12, expected=0x20, base=0x9d000, backend=DISPI, valid=False),
+                         self.invoke(0x12, expected=0x20, base=0x9d000, backend=DISPI))
         self.assertEqual(self.invoke(0x12, expected=0x20, base=0x9d000, backend=STANDARD, after=STANDARD | PLANAR,
                                      valid=False),
                          self.invoke(0x12, expected=0x20, base=0x9d000, backend=STANDARD, after=STANDARD | PLANAR))

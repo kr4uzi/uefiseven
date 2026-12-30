@@ -126,7 +126,7 @@ def check_crash_screen(vm, ppm):
     raise RuntimeError(f"Expected visible STOP 0x000000E2, last OCR was {text!r}")
 
 
-def exercise(vm, work, no_vga, crash_screen=False, cirrus=False):
+def exercise(vm, work, no_vga, crash_screen=False, cirrus=False, high_vga=False):
     if "QMP" not in json.loads(vm.stdout.readline()):
         raise RuntimeError("Missing QMP greeting")
     qmp(vm, "qmp_capabilities")
@@ -161,9 +161,8 @@ def exercise(vm, work, no_vga, crash_screen=False, cirrus=False):
     with ppm.open("rb") as stream:
         stream.readline()
         size = tuple(map(int, stream.readline().split()))
-    if (crash_screen or cirrus) and (pitch, width, height) == (0, 0, 0):
-        # With a 24-bit loader mode the 32-bit VBE tables must be fully
-        # withdrawn. Cirrus can still reach the desktop via planar VGA.
+    if high_vga or ((crash_screen or cirrus) and (pitch, width, height) == (0, 0, 0)):
+        # Planar VGA must not publish even a partial VBE table.
         if any(read_words(segment << 4, 256)):
             raise RuntimeError("Partially withdrawn VBE tables")
         if not crash_screen and size != (640, 480):
@@ -234,7 +233,14 @@ def run(args, work):
         cmd += ["-global", "driver=cfi.pflash01,property=secure,value=on"]
     with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
         try:
-            address = exercise(vm, work, args.no_vga, args.crash_screen, args.cirrus)
+            address = exercise(vm, work, args.no_vga, args.crash_screen, args.cirrus, args.high_vga)
+            if args.high_vga:
+                bars = [r["address"] for bus in qmp(vm, "query-pci") for dev in bus["devices"]
+                        if dev["class_info"]["class"] == 0x0300 for r in dev["regions"]
+                        if r["bar"] == 0 and r.get("mem_type_64")]
+                if len(bars) != 1 or bars[0] < 1 << 32:
+                    raise RuntimeError(f"Expected 64-bit VGA BAR 0 at or above 4 GiB, got {bars!r}")
+                print(f"VGA BAR 0 at {bars[0]:#x}", flush=True)
         finally:
             if vm.poll() is None:
                 try:
@@ -252,6 +258,10 @@ def run(args, work):
         expected.append("SecureBoot=1")
     if args.cirrus:
         expected.append("Mode 12h candidate: Cirrus CL-GD5446")
+    if args.high_vga:
+        expected.extend(["Offering planar VGA only", "Mode 12h candidate: QEMU DISPI"])
+        if not re.search(rf"FrameBufferBase = {bars[0]:x}\s", data, re.IGNORECASE):
+            raise RuntimeError("GOP address in the EFI log does not match VGA BAR 0")
     for line in expected:
         if line.lower() not in data.lower():
             raise RuntimeError(f"Missing {line!r} from UefiSeven.log\n{data[-800:]}")
@@ -270,6 +280,8 @@ if __name__ == "__main__":
     video = parser.add_mutually_exclusive_group()
     video.add_argument("--no-vga", action="store_true", help="use a non-VGA Bochs display without an option ROM")
     video.add_argument("--cirrus", action="store_true", help="opt in to legacy VGA on the emulated CL-GD5446")
+    video.add_argument("--high-vga", action="store_true",
+                       help="require the 64-bit BAR variant of QEMU standard VGA and planar output")
     parser.add_argument("--crash-screen", action="store_true",
                         help="test a guest stop after wpeinit and verify visible 0xE2 (python3-hivex, wimtools)")
     args = parser.parse_args()

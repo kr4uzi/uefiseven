@@ -71,7 +71,7 @@ static EFI_STATUS EFIAPI attributes(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL
 
 static EFI_STATUS EFIAPI get_bar(EFI_PCI_IO_PROTOCOL *io, UINT8 index, UINT64 *supports, VOID **resources) {
   assert(index < 6 && resources);
-  if (index != 2) return EFI_UNSUPPORTED;
+  if (index != (devices[io - pci].Hdr.VendorId == 0x1234 ? 0 : 2)) return EFI_UNSUPPORTED;
   if (EFI_ERROR(bar_status)) return bar_status;
   if (supports) *supports = 0;
   UINT8 *data = AllocatePool(sizeof(bar) + 2);
@@ -351,6 +351,74 @@ static void test_generic_vga(void) {
   pci_count = 0;
 }
 
+static void test_high_framebuffer(void) {
+  OUTPUT d;
+  UINT8 image[IMAGE_SIZE];
+  setup(&d, 1280, 800, 1280);
+  gST->ConsoleOutHandle = &d;
+  pci_count = 1;
+  pci[0] = (EFI_PCI_IO_PROTOCOL){
+    .Pci.Read = read_pci, .Attributes = attributes, .GetBarAttributes = get_bar
+  };
+  devices[0] = (PCI_TYPE00){
+    .Hdr = { .VendorId = 0x1234, .DeviceId = 0x1111, .ClassCode = {0, 0, 3}, .Command = 3 },
+    .Device = { .Bar = {0x0200000c, 1}, .SubsystemVendorID = 0x1af4, .SubsystemID = 0x1100 }
+  };
+  bar = (EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR){
+    .Desc = ACPI_ADDRESS_SPACE_DESCRIPTOR, .Len = sizeof(bar) - 3, .ResType = ACPI_ADDRESS_SPACE_TYPE_MEM,
+    .AddrSpaceGranularity = 64, .AddrRangeMin = 0x102000000ULL, .AddrLen = 0x1000000
+  };
+  vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY | EFI_PCI_IO_ATTRIBUTE_VGA_IO;
+  d.mode.FrameBufferBase = d.base[0] = bar.AddrRangeMin;
+  d.mode.MaxMode = 2;
+  d.info[1] = d.info[0];
+  d.info[1].HorizontalResolution = d.info[1].PixelsPerScanLine = 1024;
+  d.base[1] = d.base[0];
+  assert(PrepareVbeDisplay() == EFI_SUCCESS && d.mode.Mode == 0);
+  assert(!CanDescribeVbeMode() && GopFrameFits(MAX_UINT64));
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0000) == EFI_UNSUPPORTED);
+  assert(vga_path(image) == 1);
+  assert(!memcmp(image, (UINT8[512]){0}, 512)); // Never advertise 0x02000000.
+  assert(set_mode(&d.gop, 1) == EFI_SUCCESS);
+  RefreshVbeMode(NULL, image);
+  assert(image[VGA_PATH_OFFSET] == 1 && !memcmp(image, (UINT8[512]){0}, 512));
+  d.mode.FrameBufferBase += 0x100000000ULL; // Same low bits, different adapter address.
+  RefreshVbeMode(NULL, image);
+  assert(!image[VGA_PATH_OFFSET]);
+  d.mode.FrameBufferBase = 0x02000000; // Do not partially populate a missing controller table.
+  RefreshVbeMode(NULL, image);
+  assert(!memcmp(image, (UINT8[512]){0}, 512));
+
+  d.mode.FrameBufferBase = d.base[0];
+  devices[0].Device.Bar[1] = 2;
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
+  devices[0].Device.Bar[1] = 1;
+  vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY;
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
+  vga_attributes |= EFI_PCI_IO_ATTRIBUTE_VGA_IO;
+  // A 64-bit BAR can still be assigned below 4 GiB. Prefer linear VBE.
+  devices[0].Device.Bar[1] = 0;
+  d.mode.FrameBufferBase = 0x02000000;
+  assert(vga_path(image) == 1 && ((VBE_MODE_INFO *)(image + 256))->LfbAddress == 0x02000000);
+  devices[0].Device.Bar[1] = 1;
+  d.mode.FrameBufferBase = d.base[0];
+  devices[0].Hdr.ClassCode[1] = 0x80;
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
+  devices[0].Hdr.ClassCode[1] = 0;
+  devices[0].Hdr.VendorId = 0x8086;
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
+  mLegacyVga = TRUE;
+  assert(vga_path(image) == 2);
+  RefreshVbeMode(NULL, image);
+  assert(image[VGA_PATH_OFFSET] == 2 && !memcmp(image, (UINT8[512]){0}, 512));
+  bar.AddrLen = MAX_UINT64;
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
+  d.mode.FrameBufferBase = MAX_UINT64 - 1;
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
+  mLegacyVga = FALSE;
+  pci_count = 0;
+}
+
 static void test_outputs(void) {
   OUTPUT console, first, active;
   setup(&console, 1920, 1080, 1920);
@@ -373,6 +441,9 @@ static void test_outputs(void) {
   assert(PrepareVbeDisplay() == EFI_SUCCESS);
   assert(mDisplayInfo.GOP == &first.gop);
   first.mode.SizeOfInfo--;
+  assert(PrepareVbeDisplay() == EFI_SUCCESS && mDisplayInfo.GOP == &active.gop);
+  assert(!CanDescribeVbeMode());
+  active.mode.SizeOfInfo--;
   assert(PrepareVbeDisplay() == EFI_UNSUPPORTED);
   assert(!CanDescribeVbeMode());
   count = 0;
@@ -514,6 +585,7 @@ int main(void) {
   checksum();
   test_vga_decoding();
   test_generic_vga();
+  test_high_framebuffer();
   test_outputs();
   test_console_splitter();
   test_native_edid();

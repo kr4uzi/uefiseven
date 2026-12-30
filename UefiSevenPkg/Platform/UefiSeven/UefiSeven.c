@@ -65,7 +65,8 @@ FillVbeMode (
 #define VGA_CL5446   3
 
 // Bytes from the GOP base to the end of the matching PCI aperture.
-STATIC UINT64  mLegacyVgaBytes;
+STATIC UINT64                mLegacyVgaBytes;
+STATIC EFI_PHYSICAL_ADDRESS  mVgaBase;
 
 // Re-enabling QEMU DISPI rounds width down to eight pixels and resets
 // virtual width to visible width. Only switch layouts we can restore.
@@ -110,7 +111,8 @@ HasLegacyVgaRoute (
     }
     if ((Range->Desc == ACPI_ADDRESS_SPACE_DESCRIPTOR) &&
         (Range->Len == sizeof (*Range) - 3) && (Range->ResType == ACPI_ADDRESS_SPACE_TYPE_MEM) &&
-        (Range->AddrRangeMin <= mDisplayInfo.FrameBufferBase)) {
+        (Range->AddrRangeMin <= mDisplayInfo.FrameBufferBase) &&
+        (Range->AddrLen != 0) && (Range->AddrLen - 1 <= MAX_UINT64 - Range->AddrRangeMin)) {
       Offset = mDisplayInfo.FrameBufferBase - Range->AddrRangeMin;
       if ((Offset < Range->AddrLen) && (mDisplayInfo.FrameBufferSize <= Range->AddrLen - Offset)) {
         mLegacyVgaBytes = Range->AddrLen - Offset;
@@ -138,7 +140,9 @@ SelectVgaBackend (
   UINTN                Count;
   UINTN                Index;
   UINT8                Backend;
+  UINT64               Bar;
 
+  mLegacyVgaBytes = 0;
   if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiPciIoProtocolGuid, NULL, &Count, &Handles))) {
     return VGA_OFF;
   }
@@ -161,9 +165,15 @@ SelectVgaBackend (
     }
 
     if ((Device.Hdr.VendorId == 0x1234) && (Device.Hdr.DeviceId == 0x1111)) {
+      Bar = Device.Device.Bar[0] & 0xFFFFFFF0;
+      // A 64-bit memory BAR consumes the next register as its high half.
+      if ((Device.Device.Bar[0] & BIT2) != 0) {
+        Bar |= (UINT64)Device.Device.Bar[1] << 32;
+      }
       if ((Device.Device.SubsystemVendorID == 0x1AF4) && (Device.Device.SubsystemID == 0x1100) &&
-          ((Device.Device.Bar[0] & 7) == 0) && QemuVgaLayout () &&
-          ((Device.Device.Bar[0] & 0xFFFFFFF0) == mDisplayInfo.FrameBufferBase)) {
+          ((Device.Device.Bar[0] & 3) == 0) && QemuVgaLayout () &&
+          (Bar == mDisplayInfo.FrameBufferBase) &&
+          (CanDescribeVbeMode () || (Writable && HasLegacyVgaRoute (Pci)))) {
         Backend = VGA_DISPI;
       }
     } else if (mLegacyVga && Writable && HasLegacyVgaRoute (Pci)) {
@@ -192,6 +202,8 @@ BuildVbeImage (
   VBE_INFO              *VbeInfoFull;
   VBE_INFO_BASE         *VbeInfo;
   UINT8                 *BufferPtr;
+  UINT8                 Backend;
+  BOOLEAN               Linear;
 
   if ((Image == NULL) || (Capacity < sizeof (INT10H_HANDLER)) ||
       (Target < EFI_PAGE_SIZE) || ((Target & 0xF) != 0) ||
@@ -208,7 +220,12 @@ BuildVbeImage (
   }
 
   // Console activity since selection can have changed the physical surface.
-  if (!ReadGopMode (mDisplayInfo.GOP) || !CanDescribeVbeMode ()) {
+  if (!ReadGopMode (mDisplayInfo.GOP) || !GopFrameFits (MAX_UINT64)) {
+    return EFI_UNSUPPORTED;
+  }
+  Linear = CanDescribeVbeMode ();
+  Backend = SelectVgaBackend (Target < 0xA0000);
+  if (!Linear && (Backend == VGA_OFF)) {
     return EFI_UNSUPPORTED;
   }
 
@@ -218,7 +235,14 @@ BuildVbeImage (
   // The assembly reserves these two blocks with NOPs, not zeroes.
   Segment = (UINT32)Target << 12;
   CopyMem (Image, INT10H_HANDLER, sizeof (INT10H_HANDLER));
-  Image[VGA_BACKEND] = SelectVgaBackend (Target < 0xA0000);
+  mVgaBase = mDisplayInfo.FrameBufferBase;
+  Image[VGA_BACKEND] = Backend;
+  if (!Linear) {
+    // A high address cannot be passed to vga.sys. Fail every VBE call,
+    // retaining INT 10h mode 12h through the independent VGA aperture.
+    ZeroMem (Image, VBE_ENTRY_OFFSET);
+    return EFI_SUCCESS;
+  }
   CopyVbeEdid (Image + sizeof (INT10H_HANDLER) - EDID_BLOCK_SIZE);
   VbeInfoFull = (VBE_INFO *)Image;
   ZeroMem (VbeInfoFull, sizeof (*VbeInfoFull));
@@ -312,20 +336,21 @@ RefreshVbeMode (
 
   Info = (VBE_INFO *)Context;
   Backend = (UINT8 *)Context + VGA_BACKEND;
-  Linear = ReadGopMode (mDisplayInfo.GOP) && CanDescribeVbeMode ();
-  // A loader may select a pixel mask mode we cannot advertise via VBE.
-  // Planar VGA needs only the verified adapter. DISPI also needs a
-  // restorable linear mode.
-  if ((((VBE_MODE_INFO *)(Info + 1))->LfbAddress != mDisplayInfo.FrameBufferBase) ||
-      ((*Backend == VGA_DISPI) && (!Linear || !QemuVgaLayout ())) ||
-      ((*Backend >= VGA_STANDARD) &&
+  // A planar-only image has no controller table to refresh, even if the
+  // loader moves the framebuffer below 4 GiB later.
+  Linear = ReadGopMode (mDisplayInfo.GOP) && (Info->Base.Signature[0] != 0) && CanDescribeVbeMode ();
+  // Keep the original 64-bit address separate from the optional VBE table.
+  // Generic VGA may still be usable after a change to a pixel mask mode.
+  if ((mVgaBase != mDisplayInfo.FrameBufferBase) ||
+      ((*Backend == VGA_DISPI) && (!GopFrameFits (MAX_UINT64) || !QemuVgaLayout ())) ||
+      (((*Backend >= VGA_STANDARD) || !Linear) &&
        ((mDisplayInfo.PixelFormat >= PixelBltOnly) || (mDisplayInfo.FrameBufferSize == 0) ||
         (mDisplayInfo.FrameBufferSize > mLegacyVgaBytes)))) {
     *Backend = VGA_OFF;
   }
   if (!Linear) {
     // Withdraw the mode rather than publish a stale physical address.
-    ZeroMem (Info, sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO));
+    ZeroMem (Info, VBE_ENTRY_OFFSET);
     return;
   }
   FillVbeMode (Info);
@@ -939,7 +964,7 @@ UefiMain (
 
   Status = PrepareVbeDisplay ();
   if (EFI_ERROR (Status)) {
-    PrintError (L"No usable linear framebuffer for VBE (%r). Skipping the video shim.\n", Status);
+    PrintError (L"No usable GOP framebuffer (%r). Skipping the video shim.\n", Status);
     goto Exit;
   }
   if (mVerboseMode || mLogToFile) {
@@ -959,8 +984,17 @@ UefiMain (
   }
   Status = BuildVbeImage (Image, sizeof (Image), Target);
   if (EFI_ERROR (Status)) {
+    // A high framebuffer may have no VGA route. Release only the unused
+    // handler page. The IVT allocation still has to survive Launch().
+    if (ReservedPage) {
+      gBS->FreePages (Target, 1);
+      ReservedPage = FALSE;
+    }
     PrintError (L"Cannot build VBE image (%r), leaving vector unchanged\n", Status);
     goto Exit;
+  }
+  if (!CanDescribeVbeMode ()) {
+    PrintDebug (L"Framebuffer exceeds 32-bit VBE range. Offering planar VGA only.\n");
   }
   PrintDebug (L"Mode 12h candidate: %s\n",
     (Image[VGA_BACKEND] == VGA_DISPI) ? L"QEMU DISPI" :

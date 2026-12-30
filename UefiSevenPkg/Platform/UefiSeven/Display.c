@@ -286,7 +286,8 @@ SwitchVideoMode (
 
   Result = EFI_UNSUPPORTED;
   MaxMode = Gop->Mode->MaxMode;
-  Original = CanDescribeVbeMode () ? Gop->Mode->Mode : MaxMode;
+  // Restore a usable high GOP mode too if no mode fits the VBE address.
+  Original = GopFrameFits (MAX_UINT64) ? Gop->Mode->Mode : MaxMode;
   for (Index = 0; Index < MaxMode; Index++) {
     Info = NULL;
     Size = 0;
@@ -323,10 +324,10 @@ SwitchVideoMode (
 }
 
 
-/** Check the actual active surface before narrowing it to VBE fields. **/
+/** Validate the whole visible surface, including scanline padding. **/
 BOOLEAN
-CanDescribeVbeMode (
-  VOID
+GopFrameFits (
+  IN UINT64  LastAddress
   )
 {
   UINT32 Pitch;
@@ -338,12 +339,22 @@ CanDescribeVbeMode (
     return FALSE;
   }
 
-  // Both factors fit in 16 bits. VBE has a 32-bit physical framebuffer.
+  // Both factors fit in 16 bits.
   Pitch = mDisplayInfo.PixelsPerScanLine * 4;
   Bytes = Pitch * mDisplayInfo.VerticalResolution;
   return (mDisplayInfo.FrameBufferBase != 0) &&
-         (mDisplayInfo.FrameBufferBase <= MAX_UINT32 - (Bytes - 1)) &&
+         (mDisplayInfo.FrameBufferBase <= LastAddress) &&
+         (Bytes - 1 <= LastAddress - mDisplayInfo.FrameBufferBase) &&
          (mDisplayInfo.FrameBufferSize >= Bytes);
+}
+
+
+BOOLEAN
+CanDescribeVbeMode (
+  VOID
+  )
+{
+  return GopFrameFits (MAX_UINT32);
 }
 
 
@@ -442,6 +453,11 @@ TryVbeOutput (
   if (!CanDescribeVbeMode ()) {
     SwitchVideoMode (0, 0);
     if (!CanDescribeVbeMode ()) {
+      // Remember the first high output but prefer any usable linear VBE
+      // mode. Only the PCI checks in BuildVbeImage can enable planar VGA.
+      if ((mVbeOutput == NULL) && GopFrameFits (MAX_UINT64)) {
+        mVbeOutput = Handle;
+      }
       return FALSE;
     }
   }
@@ -469,7 +485,8 @@ PrepareVbeDisplay (
   mVbeOutput = NULL;
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiGraphicsOutputProtocolGuid, NULL, &Count, &Handles);
   if (EFI_ERROR (Status)) {
-    return TryVbeOutput (gST->ConsoleOutHandle) ? EFI_SUCCESS : Status;
+    TryVbeOutput (gST->ConsoleOutHandle);
+    return (mVbeOutput != NULL) ? EFI_SUCCESS : Status;
   }
 
   // The console splitter can retain a stale mode when a loader programs
@@ -490,13 +507,16 @@ PrepareVbeDisplay (
   }
   for (Pass = 0; Pass < 2; Pass++) {
     for (Index = 0; Index < Count; Index++) {
-      if ((Handles[Index] != gST->ConsoleOutHandle) &&
+      if ((Handles[Index] != gST->ConsoleOutHandle) && (Handles[Index] != mVbeOutput) &&
           ((ActiveEdid (Handles[Index]) != NULL) == (Pass == 0)) && TryVbeOutput (Handles[Index])) {
         goto Found;
       }
     }
   }
   FreePool (Handles);
+  if ((mVbeOutput != NULL) && ReadGopMode (OutputGop (mVbeOutput)) && GopFrameFits (MAX_UINT64)) {
+    return EFI_SUCCESS;
+  }
   return EFI_UNSUPPORTED;
 
 Found:
