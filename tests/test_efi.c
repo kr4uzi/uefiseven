@@ -40,7 +40,15 @@ VOID EFIAPI PrintFuncNameMessage(CONST BOOLEAN error, CONST CHAR8 *name,
 static void test_paths(void) {
   VOID *path = NULL;
   const CHAR16 expected[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.original.efi";
-  assert(ChangeExtension(L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", L"original.efi", &path) == EFI_SUCCESS);
+  const CHAR16 windows[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+  const CHAR16 sibling[] = L"\\EFI\\other\\grubx64.original.efi";
+  assert(GetBootManagerPath(L"\\EFI\\UEFISeven\\GRUBx64.EFI", &path) == EFI_SUCCESS);
+  assert(memcmp(path, windows, sizeof(windows)) == 0);
+  free(path);
+  assert(GetBootManagerPath(L"\\EFI\\other\\grubx64.efi", &path) == EFI_SUCCESS);
+  assert(memcmp(path, sibling, sizeof(sibling)) == 0);
+  free(path);
+  assert(GetBootManagerPath(L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", &path) == EFI_SUCCESS);
   assert(memcmp(path, expected, sizeof(expected)) == 0);
   free(path);
   assert(ChangeExtension(L"\\EFI.old\\bootx64", L"original.efi", &path) == EFI_INVALID_PARAMETER);

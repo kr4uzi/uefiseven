@@ -7,16 +7,28 @@ trap 'rm -rf "$tmp"' EXIT
 disk="$tmp/boot.img"
 truncate -s 64M "$disk"
 mformat -i "$disk" -F ::
-mmd -i "$disk" ::/EFI ::/EFI/BOOT
-mcopy -i "$disk" "$image" ::/EFI/BOOT/BOOTX64.EFI
+dir=::/EFI/BOOT
+child='bootx64[.]original[.]efi'
+if [[ $# == 5 ]]; then
+    # Exercise the dedicated on-disk shim path. MOK trust is confined to shim.
+    dir=::/EFI/UefiSeven
+    child='bootmgfw[.]efi'
+    mmd -i "$disk" ::/EFI "$dir" ::/EFI/Microsoft ::/EFI/Microsoft/Boot
+    mcopy -i "$disk" "$5/shimx64.efi.signed.latest" "$dir/shimx64.efi"
+    mcopy -i "$disk" "$5/mmx64.efi" "$dir/mmx64.efi"
+    mcopy -i "$disk" "$image" "$dir/grubx64.efi"
+else
+    mmd -i "$disk" ::/EFI "$dir"
+    mcopy -i "$disk" "$image" "$dir/BOOTX64.EFI"
+fi
 sed -e 's/^skiperrors=0/skiperrors=1/' -e 's/^logfile=0/logfile=1/' \
     "$(dirname "$0")/../UefiSeven.ini" > "$tmp/UefiSeven.ini"
-mcopy -i "$disk" "$tmp/UefiSeven.ini" ::/EFI/BOOT/
+mcopy -i "$disk" "$tmp/UefiSeven.ini" "$dir/"
 code=/usr/share/OVMF/OVMF_CODE_4M.fd
 machine="${2:-q35}"
 extra=()
 expected='Not Found'
-if [[ $# == 4 ]]; then
+if [[ $# -ge 4 ]]; then
     # Trust only a disposable test certificate in addition to OVMF's defaults.
     # The unsigned second application must be rejected by LoadImage.
     code=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
@@ -24,9 +36,16 @@ if [[ $# == 4 ]]; then
     extra=(-global driver=cfi.pflash01,property=secure,value=on)
     openssl x509 -inform DER -in "$3" -out "$tmp/db.pem"
     sbverify --cert "$tmp/db.pem" "$image"
+    guid=8fa591c4-dc67-4d6f-8fb3-39dddec3a259
+    if [[ $# == 5 ]]; then
+        trust=(--add-mok "$guid" "$tmp/db.pem" --append-boot-filepath '\EFI\UefiSeven\shimx64.efi')
+        mcopy -i "$disk" "$4" ::/EFI/Microsoft/Boot/bootmgfw.efi
+    else
+        trust=(--add-db "$guid" "$tmp/db.pem")
+        mcopy -i "$disk" "$4" "$dir/BOOTX64.ORIGINAL.EFI"
+    fi
     virt-fw-vars -i /usr/share/OVMF/OVMF_VARS_4M.ms.fd -o "$tmp/vars.fd" \
-        --add-db 8fa591c4-dc67-4d6f-8fb3-39dddec3a259 "$tmp/db.pem" --secure-boot
-    mcopy -i "$disk" "$4" ::/EFI/BOOT/BOOTX64.ORIGINAL.EFI
+        "${trust[@]}" --secure-boot
     expected='(Security Violation|Access Denied)'
 else
     cp /usr/share/OVMF/OVMF_VARS_4M.fd "$tmp/vars.fd"
@@ -40,7 +59,7 @@ timeout --kill-after=5 25 qemu-system-x86_64 \
     -drive "if=virtio,format=raw,file=$disk" || status=$?
 # The firmware falls back to its menu after the expected load failure.
 if [[ $status != 124 && $status != 0 ]]; then exit "$status"; fi
-if ! mcopy -i "$disk" ::/EFI/BOOT/UefiSeven.log "$tmp/log"; then
+if ! mcopy -i "$disk" "$dir/UefiSeven.log" "$tmp/log"; then
     tail -c 2000 "$tmp/serial"
     exit 1
 fi
@@ -52,4 +71,4 @@ if grep -Eq 'CanWriteAtAddress:|Int10h IVT entry modified|EnsureMemoryLock:' "$t
     echo 'Attempted to replace a firmware-owned handler' >&2
     exit 1
 fi
-grep -Eiq "Unable to load '.*bootx64[.]original[.]efi'.*$expected" "$tmp/log"
+grep -Eiq "Unable to load '.*$child'.*$expected" "$tmp/log"

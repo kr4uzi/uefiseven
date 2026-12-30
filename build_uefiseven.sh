@@ -17,12 +17,18 @@ source ./edksetup.sh
 make -C BaseTools/Source/C -j2 HOST_ARCH=X64 GenFw GenFfs GenSec
 build -a "$arch" -t GCC5 -b RELEASE -p UefiSevenPkg/UefiSevenPkg.dsc
 image="Build/UefiSevenPkg/RELEASE_GCC5/$arch/UefiSeven.efi"
-python3 - "$arch" "$image" <<'PY'
+# Shim checks SBAT on its direct child. Add the read-only section after
+# GenFw (which merges input sections) and before signing the resulting PE.
+vma=$(LC_ALL=C objdump -p "$image" | awk '$1 == "SizeOfImage" {print "0x" $2}')
+objcopy --preserve-dates --add-section ".sbat=$root/SecureBoot/sbat.csv" \
+    --set-section-flags .sbat=contents,alloc,load,readonly,data \
+    --change-section-vma ".sbat=$vma" "$image"
+python3 - "$arch" "$image" "$root/SecureBoot/sbat.csv" <<'PY'
 from pathlib import Path
 from struct import unpack_from
 import sys
 
-arch, path = sys.argv[1:]
+arch, path, csv = sys.argv[1:]
 data = Path(path).read_bytes()
 pe, = unpack_from('<I', data, 0x3c)
 signature, machine = unpack_from('<4sH', data, pe)
@@ -32,5 +38,12 @@ expected = {'IA32': (0x14c, 0x10b), 'X64': (0x8664, 0x20b)}
 if (data[:2] != b'MZ' or signature != b'PE\0\0' or
         (machine, magic) != expected[arch] or subsystem != 10):
     raise SystemExit(f'{path} is not a {arch} EFI application')
+count, = unpack_from('<H', data, pe + 6)
+optional, = unpack_from('<H', data, pe + 20)
+start = pe + 24 + optional
+sections = [unpack_from('<8sIIII', data, start + i * 40) for i in range(count)]
+[(name, size, rva, raw, pos)] = [s for s in sections if s[0].rstrip(b'\0') == b'.sbat']
+if size > raw or data[pos:pos + size] != Path(csv).read_bytes():
+    raise SystemExit('Missing or incorrect SBAT metadata')
 print(f'Checked {arch} EFI application at {path}')
 PY

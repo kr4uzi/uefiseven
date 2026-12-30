@@ -926,7 +926,7 @@ UefiMain (
   // Let LoadImage report the actual error. Opening the path separately
   // gives a misleading "missing" message for permission or media failures.
   //
-  Status = ChangeExtension (mEfiFilePath, L"original.efi", (VOID **)&LaunchPath);
+  Status = GetBootManagerPath (mEfiFilePath, (VOID **)&LaunchPath);
   if (EFI_ERROR (Status)) {
     PrintError (L"Cannot determine the original boot manager path (%r)\n", Status);
     goto Cleanup;

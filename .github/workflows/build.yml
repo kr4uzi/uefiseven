@@ -99,3 +99,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86 python3-virt-firmware sbsigntool
           bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
             test-images/UefiSeven.cer test-images/UefiSeven.efi
+      - name: Boot Ubuntu shim with a disposable MOK and reject an unsigned child
+        run: |
+          mkdir shim-test
+          (cd shim-test && apt-get download shim-signed:amd64 && dpkg-deb -x shim-signed*.deb .)
+          shim=shim-test/usr/lib/shim
+          sha256sum "$shim/shimx64.efi.signed.latest" "$shim/mmx64.efi"
+          sbverify --list "$shim/shimx64.efi.signed.latest"
+          sbverify --list "$shim/mmx64.efi"
+          bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
+            test-images/UefiSeven.cer test-images/UefiSeven.efi "$shim"

@@ -123,6 +123,46 @@ ChangeExtension (
 }
 
 
+// In the dedicated shim directory the Microsoft loader stays in its
+// original location. All other installations retain the sibling lookup.
+EFI_STATUS
+GetBootManagerPath (
+  IN  CHAR16  *FilePath,
+  OUT VOID    **BootPath
+  )
+{
+  STATIC CONST CHAR16  ShimPath[] = L"\\efi\\uefiseven\\grubx64.efi";
+  STATIC CONST CHAR16  WindowsPath[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+  UINTN                Index;
+  CHAR16               Ch;
+
+  if ((FilePath == NULL) || (BootPath == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  // FAT filenames are case insensitive. Match the full ASCII path only.
+  for (Index = 0; ; Index++) {
+    Ch = FilePath[Index];
+    if ((Ch >= L'A') && (Ch <= L'Z')) {
+      Ch += L'a' - L'A';
+    }
+    if (Ch != ShimPath[Index]) {
+      return ChangeExtension (FilePath, L"original.efi", BootPath);
+    }
+    if (Ch == 0) {
+      break;
+    }
+  }
+
+  *BootPath = AllocatePool (sizeof (WindowsPath));
+  if (*BootPath == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+  CopyMem (*BootPath, WindowsPath, sizeof (WindowsPath));
+  return EFI_SUCCESS;
+}
+
+
 UINTN
 GetEndingSlashIndex (
   IN  CHAR16    *CurrentFilePath,

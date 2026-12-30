@@ -1,14 +1,19 @@
 # Sign UefiSeven for PCs you manage
 
-Use **64-bit Windows PowerShell 5.1 on Windows 10 or 11**. These are preparation
-tools, so Windows 7 itself does not need to run them. Run the examples from
-the repository root. Back up the original EFI files, prepare recovery media
-and save any BitLocker recovery key before changing firmware trust.
+Key creation, EFI signing and certificate staging target **Windows 7 SP1 x64
+with its built-in Windows PowerShell 2.0** or newer Windows PowerShell. Use a
+fully patched system with SHA-2 support. Run the examples from the repository
+root. Back up the original EFI files, prepare recovery media and save any
+BitLocker recovery key before changing firmware trust.
+
+CI exercises the same scripts on Windows Server 2025 with Windows PowerShell
+5.1. Windows 7 and its older PowerShell runtime still need a hardware or VM test.
 
 ## 1. On the signing PC
 
-Install the Windows SDK component **Windows SDK Signing Tools for Desktop Apps**.
-Use an unsigned UefiSeven build you trust. Anyone who can use your signing key
+Windows supplies CertEnroll and the Authenticode signing cmdlet. This path
+needs no SDK, module downloads or symbol server access. Start with an unsigned
+UefiSeven build you trust. Anyone who can use your signing key
 can authorize EFI applications on every machine that trusts that key.
 
 ```powershell
@@ -29,20 +34,30 @@ store is unchanged.
 ## 2. On each target PC
 
 Transfer the public certificate and the scripts. Check the fingerprint against
-the signing PC with `Get-FileHash .\UefiSeven.cer`. Choose **one** enrollment method.
+the signing PC before approving any request. This works on Windows 7.
+
+```powershell
+certutil.exe -hashfile .\UefiSeven.cer SHA256
+```
+
+Choose **one** enrollment method.
 
 ### Firmware menu (typical OEM machine)
 
-Use a FAT32 USB drive. Replace `E` with its actual letter. This stages only the
-public certificate at the drive root. It leaves the drive layout intact.
+Use a FAT32 filesystem the firmware can read. Replace `E` with its drive letter.
+This stages only the public certificate at the drive root. It leaves the drive
+layout intact. An internal EFI System Partition (ESP) also works if the firmware
+file picker exposes it. Mount it from an elevated prompt with
+`mountvol.exe E: /S` using an unused letter. Unmount with `mountvol.exe E: /D`
+after staging. A FAT32 USB drive remains an option.
 
 ```powershell
 .\SecureBoot\Prepare-UefiSevenEnrollment.ps1 -DriveLetter E
 ```
 
-You can run that command on the signing PC and take the USB drive to the target.
-On the **target only**, the following variant also prompts for an immediate
-restart into UEFI settings. Run it as administrator after saving your work.
+On Windows 7 restart manually and use the firmware hotkey. On a supported
+newer Windows target the following variant also prompts for an immediate
+restart into UEFI settings. Run it as administrator after saving work.
 
 ```powershell
 .\SecureBoot\Prepare-UefiSevenEnrollment.ps1 -DriveLetter E -RestartToFirmware
@@ -62,9 +77,12 @@ separate database and does not authorize direct firmware boot of UefiSeven.
 
 ### Authorized PowerShell append (managed machines and lab VMs)
 
-Use an **elevated** Windows PowerShell. In normal User Mode this needs a separate
+This optional direct update requires **elevated Windows PowerShell 5.1** and
+the Windows SecureBoot module on Windows 10 or 11. Windows 7 lacks these
+firmware cmdlets. In normal User Mode this needs a separate
 KEK already enrolled in firmware and accessible for signing through
-`Cert:\CurrentUser\My` with the Windows SDK. An OEM PC usually has no such
+`Cert:\CurrentUser\My` with the Windows SDK **Signing Tools for Desktop Apps**
+for the detached update signature. An OEM PC usually has no such
 private key available to you. Keep private KEKs on their managed signing devices.
 
 ```powershell
@@ -84,8 +102,9 @@ reports an error or drops entries, review recovery options before restarting.
 
 ## 3. Verify and install
 
-From elevated Windows PowerShell on the target, both checks should return `True`
-before deployment. The first checks membership only.
+On Windows 7 check the certificate and Secure Boot state in firmware setup.
+On a target with the SecureBoot module, run these elevated checks. Both should
+return `True` before deployment. The first checks membership only.
 
 ```powershell
 .\SecureBoot\Install-UefiSevenKey.ps1 -CheckOnly

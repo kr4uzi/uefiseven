@@ -58,6 +58,12 @@ FileExists (
   );
 
 EFI_STATUS
+GetBootManagerPath (
+  IN  CHAR16  *FilePath,
+  OUT VOID    **BootPath
+  );
+
+EFI_STATUS
 ChangeExtension (
   IN  CHAR16  *FilePath,
   IN  CHAR16  *NewExtension,
