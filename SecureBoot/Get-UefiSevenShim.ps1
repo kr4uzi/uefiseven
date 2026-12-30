@@ -17,7 +17,9 @@ if (!(Test-Path -LiteralPath $SevenZipPath)) {
 $zip = (Get-Item -LiteralPath $SevenZipPath).FullName
 
 function Expand-ArchiveMember([string]$Archive, [string]$Member) {
-    & $zip e -r -y "-o$temp" $Archive $Member | Out-Null
+    # Extract exactly one layer. Some 7-Zip releases otherwise open
+    # the nested tar automatically and hide the data.tar.xz member.
+    & $zip e '-t*' -r -y "-o$temp" $Archive $Member | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "7-Zip failed extracting $Member." }
 }
 
@@ -59,13 +61,16 @@ try {
         $temp = Join-Path $work ([guid]::NewGuid().ToString())
         $null = New-Item -ItemType Directory -Path $temp
         $package = Get-VerifiedPackage $path $hash
-        Expand-ArchiveMember $package 'data.tar.*'
-        $compressed = @(Get-ChildItem -Path "$temp\data.tar.*")
-        if ($compressed.Count -ne 1) { throw 'Expected one data archive.' }
-        Expand-ArchiveMember $compressed[0].FullName '*'
+        Expand-ArchiveMember $package '*'
         if ($path -like 'shim-signed/*') { $member = 'shimx64.efi.signed' }
         else { $member = 'mmx64.efi.signed' }
-        Expand-ArchiveMember (Join-Path $temp 'data.tar') $member
+        $compressed = [IO.Directory]::GetFiles($temp, 'data.tar.*')
+        if ($compressed.Length -eq 1) { Expand-ArchiveMember $compressed[0] '*' }
+        $tar = Join-Path $temp 'data.tar'
+        if ([IO.File]::Exists($tar)) { Expand-ArchiveMember $tar $member }
+        if (![IO.File]::Exists((Join-Path $temp $member))) {
+            throw "Expected $member after extracting $path. Found $([IO.Directory]::GetFiles($temp))."
+        }
         [IO.File]::Move((Join-Path $temp $member), (Join-Path $work $member))
     }
     $pair = Get-ShimPair $work
