@@ -58,6 +58,7 @@
   gBcdWindowsBootmgrGuid
 
 [Protocols]
+  gEfiEdidActiveProtocolGuid            ## CONSUMES
   gEfiGraphicsOutputProtocolGuid        ## CONSUMES
   gEfiUgaDrawProtocolGuid               ## CONSUMES
   gEfiLegacyRegionProtocolGuid          ## CONSUMES

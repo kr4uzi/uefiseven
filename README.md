@@ -7,7 +7,13 @@ On computers without proper legacy support Windows 7 might freeze on 'Starting W
 Some motherboards have 'CSM' or 'legacy' boot options to fix this problem but it is getting increasingly rare as Intel decided to get rid of legacy BIOS support by 2020, and the option is virtually non-existent on consumer mobile devices.
 UefiSeven installs a minimal Int10h handler in the memory before Windows boots up so that the boot process do not fail because of the missing interrupt.
 
-UefiSeven also contains a hack to enable screen output on hardwares that do not natively support 1024x768 as is needed by Windows Installer.
+UefiSeven prefers a real 1024×768 GOP mode. When a larger framebuffer is
+available, it can present a centered 1024×768 VBE view with the physical
+scanline pitch. The firmware keeps its own resolution and framebuffer size.
+The console has priority. If it has no usable framebuffer, UefiSeven checks
+other GOP outputs, preferring those with active EDID. The whole surface must
+fit below 4 GiB because VBE uses a 32-bit framebuffer address.
+
 Int10h handler comes with a macro, when enabled before compiling, that will enable serial console output which can be used to debug the handler itself.
 
 ## Secure Boot
@@ -65,13 +71,65 @@ with a matching loader on 32-bit firmware. Windows 7 x86 has no native UEFI
 loader. Building the shim for IA32 cannot boot an X64 Windows loader on
 32-bit firmware.
 
+## Optional Windows PE 3.1 boot test
+
+[create_pe31.py](tests/create_pe31.py) builds a new x64 UEFI test disk.
+It downloads about 559 MiB from Microsoft on the first run. The script
+requests four byte ranges from the [English AIK supplement](https://www.microsoft.com/en-us/download/details.aspx?id=5188)
+and the x64 [KB5073695 package](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5073695).
+It verifies SHA-256 hashes before use and caches the downloads under
+`~/.cache/uefiseven/pe31` (override with `--cache`).
+
+Use Python 3.11+, `cabextract`, `wimlib-imagex`, `mtools` and
+[ms-delta](https://github.com/CaddyGlow/ms-delta) for the three PA30 deltas.
+With Rust 1.99+ and the X64 build available, run the following from the repository root.
+
+```sh
+cargo install ms-delta --version 0.1.0 --locked --features cli
+python3 tests/create_pe31.py ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi pe31.img
+```
+
+The output is a 257 MiB raw disk. UefiSeven runs as `EFI/Boot/bootx64.efi`
+and loads the update's `bootmgfw.efi` (6.1.7601.27515) as `bootx64.original.efi`.
+The same Microsoft file goes into `EFI/Microsoft/Boot` and the test WIM's
+`Windows/Boot/EFI` directory. The script leaves the kernel, `winload.efi`,
+VGA driver and BCD settings intact. It never signs UefiSeven or enrolls keys.
+
+For a local QEMU run on Linux with OVMF, use a private copy of the variables.
+This example runs with Secure Boot off.
+
+```sh
+vars=$(mktemp)
+cp /usr/share/OVMF/OVMF_VARS_4M.fd "$vars"
+qemu-system-x86_64 -machine q35,accel=tcg -cpu Nehalem -smp 2 -m 1536 \
+  -nic none -no-reboot -vga std -serial stdio -monitor none \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+  -drive "if=pflash,format=raw,file=$vars" -drive if=ide,format=raw,file=pe31.img
+rm -f "$vars"
+mtype -i pe31.img@@1M ::/EFI/Boot/UefiSeven.log
+```
+
+Look for `UEFISEVEN_WPEINIT_0` on COM1 and a visible command prompt.
+The marker confirms that WinPE ran `startnet.cmd` and `wpeinit` returned zero.
+WinPE loads its built-in `msports.inf` to bind the serial port. A missing marker
+can also mean a serial port problem. Use the log to confirm which handler ran.
+With a locked VGA ROM and no INT 10h handler the display can stay on
+*Starting Windows* even after the marker appears.
+
+A Secure Boot test additionally requires firmware that trusts both UefiSeven
+and the Microsoft loader. This loader uses Microsoft Windows Production PCA
+2011. Check the VM's trust and revocation databases separately.
+
 ## Tests
+
+GitHub Actions runs these checks on each pull request.
 
 - `python3 tests/test_int10h.py -v` requires NASM and Python Unicorn 2.1.4.
   It runs the assembled handler, including failure paths, in 16-bit emulation.
 - `bash tests/test_efi.sh ../edk2` checks the production file, loader and display
   code with mock EFI services and sanitizers on x86-64 Linux. It also checks
-  the VBE table layout and its boundary with the interrupt handler.
+  the complete path from GOP selection to VBE tables, including multiple
+  outputs, padded rows, mode changes and the interrupt handler boundary.
 - `bash tests/smoke_ovmf.sh ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi`
   boots a disposable FAT disk under QEMU, checks that the firmware video
   handler is preserved and verifies the missing-loader log.

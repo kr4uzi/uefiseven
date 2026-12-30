@@ -121,13 +121,18 @@ SwitchVideoMode (
   );
 
 BOOLEAN
+ReadGopMode (
+  IN EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop
+  );
+
+BOOLEAN
 CanDescribeVbeMode (
   IN UINTN Width,
   IN UINTN Height
   );
 
 EFI_STATUS
-ForceVideoModeHack (
+PrepareVbeDisplay (
   IN UINTN  Width,
   IN UINTN  Height
   );
