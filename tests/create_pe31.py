@@ -79,7 +79,7 @@ def boot_manager(cache, work):
     return source
 
 
-def stage(cache, work, shim):
+def stage(cache, work, shim, gop_console=None, desktop=False):
     root = work / "media"
     for name, (offset, size, digest) in AIK.items():
         target = root / name
@@ -96,15 +96,21 @@ def stage(cache, work, shim):
 
     # Update a private copy only. Keep WinPE's stock display drivers and kernel.
     # WinPE 3.1 may leave the emulated UART unbound even after wpeinit.
-    (work / "startnet.cmd").write_bytes(
+    updates = ("add startnet.cmd /Windows/System32/startnet.cmd\n"
+               f"add {loader.name} /Windows/Boot/EFI/bootmgfw.efi\n")
+    startup = (
         b"@echo off\r\nwpeinit\r\nset PE_RC=%errorlevel%\r\n"
         b"drvload %SystemRoot%\\inf\\msports.inf >nul\r\n"
-        b">COM1 echo UEFISEVEN_WPEINIT_%PE_RC%\r\n"
-        b"echo WinPE 3.1 - wpeinit returned %PE_RC%\r\n")
+        b">COM1 echo UEFISEVEN_WPEINIT_%PE_RC%\r\n")
+    if gop_console:
+        shutil.copyfile(gop_console, work / "U7Console.exe")
+        updates += "add U7Console.exe /Windows/System32/U7Console.exe\n"
+        # Launch in the background. Only text mode attaches to this cmd.exe.
+        startup += b'start "" /b "%SystemRoot%\\System32\\U7Console.exe"'
+        startup += b" --desktop\r\n" if desktop else b"\r\n"
+    (work / "startnet.cmd").write_bytes(startup + b"echo WinPE 3.1 - wpeinit returned %PE_RC%\r\n")
     subprocess.run(["wimlib-imagex", "update", "media/sources/boot.wim", "1"], cwd=work,
-                   input=f"add startnet.cmd /Windows/System32/startnet.cmd\n"
-                         f"add {loader.name} /Windows/Boot/EFI/bootmgfw.efi\n",
-                   text=True, check=True)
+                   input=updates, text=True, check=True)
     return root
 
 
@@ -129,9 +135,17 @@ def main():
     parser.add_argument("uefiseven", type=Path, help="X64 UefiSeven.efi")
     parser.add_argument("output", type=Path, help="new raw disk image")
     parser.add_argument("--cache", type=Path, default=Path.home() / ".cache/uefiseven/pe31")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--gop-console", type=Path, metavar="U7Console.exe",
+                         help="mirror the command prompt on the QEMU GOP framebuffer")
+    display.add_argument("--gop-desktop", type=Path, metavar="U7Console.exe",
+                         help="mirror the WinPE desktop on the QEMU GOP framebuffer")
     args = parser.parse_args()
     if not args.uefiseven.is_file() or args.output.exists():
         parser.error("supply an existing X64 EFI application and a new output path")
+    helper = args.gop_console or args.gop_desktop
+    if helper and not helper.is_file():
+        parser.error("missing GOP helper executable")
     for tool in ("cabextract", "ms-delta", "wimlib-imagex", "mformat", "mcopy"):
         if not shutil.which(tool):
             parser.error(f"missing tool: {tool}")
@@ -147,7 +161,7 @@ def main():
             parser.error("expected a PE32+ X64 EFI application")
     with tempfile.TemporaryDirectory(dir=args.output.resolve().parent) as tmp:
         work = Path(tmp)
-        root = stage(args.cache, work, args.uefiseven)
+        root = stage(args.cache, work, args.uefiseven, helper, args.gop_desktop is not None)
         disk = work / "pe31.img"
         write_disk(root, disk)
         # Publish only a completed disk, without replacing an existing file.

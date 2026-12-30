@@ -15,8 +15,21 @@ set --
 source ./edksetup.sh
 # UefiSeven only needs the EFI image tools. Avoid building unrelated Brotli and firmware-volume utilities.
 make -C BaseTools/Source/C -j2 HOST_ARCH=X64 GenFw GenFfs GenSec
-build -a "$arch" -t GCC5 -b RELEASE -p UefiSevenPkg/UefiSevenPkg.dsc
-image="Build/UefiSevenPkg/RELEASE_GCC5/$arch/UefiSeven.efi"
+out=Build/UefiSevenPkg
+extra=()
+if [[ ${UEFI7_PE_GOP:-0} == 1 ]]; then
+    if [[ $arch != X64 ]]; then
+        echo "The WinPE GOP experiment requires X64" >&2
+        exit 2
+    fi
+    out=Build/WinPeGop
+    aml="$PWD/$out"
+    mkdir -p "$aml"
+    iasl -tc -p "$aml/u7gop" "$root/experiments/gop-console/Console.asl"
+    extra=(-D UEFI7_PE_GOP=1 -D "UEFISEVENPKG_BUILD_OPTIONS=-DUEFI7_PE_GOP -I$aml")
+fi
+build -a "$arch" -t GCC5 -b RELEASE -p UefiSevenPkg/UefiSevenPkg.dsc "${extra[@]}"
+image="$out/RELEASE_GCC5/$arch/UefiSeven.efi"
 # Shim checks SBAT on its direct child. Add the read-only section after
 # GenFw (which merges input sections) and before signing the resulting PE.
 vma=$(LC_ALL=C objdump -p "$image" | awk '$1 == "SizeOfImage" {print "0x" $2}')
