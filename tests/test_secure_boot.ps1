@@ -23,7 +23,8 @@ function Expect-Failure([string]$Pattern, [scriptblock]$Action) {
 }
 
 $state = @{ Mode = 0; Writes = 0; DropOld = $false; Ignore = $false }
-function Get-Volume($DriveLetter) {
+function Get-WmiObject($Class, $Filter) {
+    if ($Class -ne 'Win32_Volume' -or $Filter -ne "DriveLetter='$($drive):'") { throw 'Wrong volume' }
     [pscustomobject]@{ FileSystem = $state.FileSystem }
 }
 
@@ -80,6 +81,13 @@ try {
     $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($local)
     if ($rsa.KeySize -ne 2048 -or $rsa.Key.ExportPolicy -ne 0) { throw 'Incorrect key policy' }
     $rsa.Dispose()
+    if ($public.SignatureAlgorithm.Value -ne '1.2.840.113549.1.1.11' -or
+        $public.Extensions['2.5.29.15'].KeyUsages -ne 'DigitalSignature' -or
+        $public.Extensions['2.5.29.37'].EnhancedKeyUsages[0].Value -ne '1.3.6.1.5.5.7.3.3') {
+        throw 'Expected RSA/SHA256 code signing certificate'
+    }
+    if ((Get-CertificateFingerprint $public) -cne (Get-FileHash $cer).Hash) { throw 'Invalid SHA256' }
+    if (Test-Path "Cert:\CurrentUser\Root\$($public.Thumbprint)") { throw 'Unexpected root trust' }
     Expect-Failure 'new .cer' { & $new }
     Expect-Failure 'PE image' { & $sign -ImagePath $cer }
     Expect-Failure 'new .efi' { & $sign -ImagePath $ImagePath -OutputPath $ImagePath }

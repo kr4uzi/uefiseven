@@ -1,13 +1,13 @@
-#Requires -Version 5.1
+#Requires -Version 2.0
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$ImagePath,
+    [Parameter(Mandatory = $true)][string]$ImagePath,
     [string]$CertificatePath = '.\UefiSeven.cer',
     [string]$OutputPath = '.\UefiSeven.signed.efi'
 )
 
 $ErrorActionPreference = 'Stop'
-. "$PSScriptRoot\Common.ps1"
+. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'Common.ps1')
 
 $source = (Get-Item -LiteralPath $ImagePath).FullName
 $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
@@ -41,9 +41,11 @@ if (!$key.HasPrivateKey) { throw 'The signing key is missing from CurrentUser\My
 $temp = Join-Path ([IO.Path]::GetDirectoryName($target)) "$([guid]::NewGuid()).efi"
 try {
     [IO.File]::WriteAllBytes($temp, $data)
-    Invoke-SignTool /sha1 $cert.Thumbprint /nph $temp
+    # Use the built-in Windows PE SIP. Only the separate KEK update needs SignTool.
+    $file = [Management.Automation.WildcardPattern]::Escape($temp)
+    $null = Set-AuthenticodeSignature -FilePath $file -Certificate $key -HashAlgorithm SHA256 -IncludeChain Signer
     # Local firmware trust is separate from the Windows trusted root store.
-    $signature = Get-AuthenticodeSignature -LiteralPath $temp
+    $signature = Get-AuthenticodeSignature -FilePath $file
     if ($signature.SignerCertificate.Thumbprint -ne $cert.Thumbprint -or
         $signature.Status -eq 'HashMismatch') {
         throw 'Failed to confirm the embedded signature.'

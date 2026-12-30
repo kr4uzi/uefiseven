@@ -4,11 +4,17 @@ function Read-PublicCertificate([string]$Path) {
     if ([Security.Cryptography.X509Certificates.X509Certificate2]::GetCertContentType($data) -ne 'Cert') {
         throw 'Expected a public .cer file.'
     }
-    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($data)
+    $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (,$data)
     if ([Convert]::ToBase64String($cert.RawData) -cne [Convert]::ToBase64String($data)) {
         throw 'Expected one DER-encoded certificate.'
     }
     return $cert
+}
+
+function Get-CertificateFingerprint($Certificate) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($Certificate.RawData)).Replace('-', '') }
+    finally { $sha.Clear() }
 }
 
 function Invoke-SignTool {
