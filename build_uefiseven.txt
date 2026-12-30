@@ -1,6 +1,16 @@
-Command references for building UefiSeven:
+Run these commands from the UefiSeven repository on x86-64 Ubuntu 22.04.
+The example keeps EDK II in a separate directory beside UefiSeven.
 
-source ./edksetup.sh
-make -C BaseTools/
-build -a X64 -t GCC49 -b RELEASE -p UefiSevenPkg/UefiSevenPkg.dsc --conf=UefiSevenPkg/Conf
+sudo apt-get install build-essential gcc-multilib git nasm python3 uuid-dev
+git clone --depth 1 --branch edk2-stable202108 https://github.com/tianocore/edk2.git ../edk2
+bash build_uefiseven.sh ../edk2 X64
+bash build_uefiseven.sh ../edk2 IA32
 
+Each command checks the machine type, PE format and EFI application subsystem.
+Outputs are under ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/{X64,IA32}/UefiSeven.efi.
+The script uses the pinned tree's default tools configuration. The older
+UefiSevenPkg/Conf files are for the historical GCC49 toolchain.
+
+The checked-in Int10hHandler.h is used as-is. After editing the assembly,
+regenerate it with sh UefiSevenPkg/Platform/UefiSeven/Int10hHandler.sh
+(NASM and ndisasm, plus todos on older revisions).

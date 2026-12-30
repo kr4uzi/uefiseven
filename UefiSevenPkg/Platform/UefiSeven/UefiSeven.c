@@ -68,7 +68,7 @@ ShimVesaInformation (
   UINT32                VerticalOffsetPx;
   EFI_PHYSICAL_ADDRESS  FrameBufferBaseWithOffset;
 
-  if ((StartAddress == 0) || (EndAddress == NULL)) {
+  if ((StartAddress == 0) || (StartAddress > MAX_UINTN) || (EndAddress == NULL)) {
     return EFI_INVALID_PARAMETER;
   }
 
@@ -215,7 +215,7 @@ IsInt10hHandlerDefined (
   CONST STATIC UINT8    PROTECTIVE_OPCODE_1 = 0xFF;
   CONST STATIC UINT8    PROTECTIVE_OPCODE_2 = 0x00;
   IVT_ENTRY             *Int10hEntry;
-  EFI_PHYSICAL_ADDRESS  Int10hHandler;
+  UINTN                 Int10hHandler;
   UINT8                 Opcode;
 
   // Fetch 10h entry in IVT.
@@ -238,7 +238,7 @@ IsInt10hHandlerDefined (
       return TRUE;
     }
   } else {
-    PrintDebug (L"Int10h IVT entry points at location (%04x:%04x) outside VGA ROM memory area (%04x..%04x), rejecting handler\n",
+    PrintDebug (L"Int10h IVT entry points at location (%04x:%04x) outside VGA ROM memory area (%04Lx..%04Lx), rejecting handler\n",
       Int10hEntry->Segment, Int10hEntry->Offset, VGA_ROM_ADDRESS, VGA_ROM_ADDRESS+VGA_ROM_SIZE);
     return FALSE;
   }
@@ -291,10 +291,10 @@ EnsureMemoryLock (
   // Check if we need to perform any operation.
   //
   if ((Operation == UNLOCK) && CanWriteAtAddress (StartAddress)) {
-    PrintDebug (L"Memory at %x already %sed\n", StartAddress, OperationStr);
+    PrintDebug (L"Memory at %Lx already %sed\n", StartAddress, OperationStr);
     Status = EFI_SUCCESS;
   } else if ((Operation == LOCK) && !CanWriteAtAddress (StartAddress)) {
-    PrintDebug (L"Memory at %x already %sed\n", StartAddress, OperationStr);
+    PrintDebug (L"Memory at %Lx already %sed\n", StartAddress, OperationStr);
     Status = EFI_SUCCESS;
   }
 
@@ -312,7 +312,7 @@ EnsureMemoryLock (
         Status = CanWriteAtAddress (StartAddress) ? EFI_DEVICE_ERROR : EFI_SUCCESS;
       }
 
-      PrintDebug (L"%s %sing memory at %x with EfiLegacyRegionProtocol\n",
+      PrintDebug (L"%s %sing memory at %Lx with EfiLegacyRegionProtocol\n",
         EFI_ERROR (Status) ? L"Failure" : L"Success",
         OperationStr,
         StartAddress);
@@ -333,7 +333,7 @@ EnsureMemoryLock (
         Status = CanWriteAtAddress (StartAddress) ? EFI_DEVICE_ERROR : EFI_SUCCESS;
       }
 
-      PrintDebug (L"%s %sing memory at %x with EfiLegacyRegion2Protocol\n",
+      PrintDebug (L"%s %sing memory at %Lx with EfiLegacyRegion2Protocol\n",
         EFI_ERROR (Status) ? L"Failure" : L"Success",
         OperationStr,
         StartAddress);
@@ -352,7 +352,7 @@ EnsureMemoryLock (
       Status = CanWriteAtAddress (StartAddress) ? EFI_DEVICE_ERROR : EFI_SUCCESS;
     }
 
-    PrintDebug (L"%s %sing memory at %x with MTRRs\n",
+    PrintDebug (L"%s %sing memory at %Lx with MTRRs\n",
       EFI_ERROR (Status) ? L"Failure" : L"Success",
       OperationStr,
       StartAddress);
@@ -362,7 +362,7 @@ EnsureMemoryLock (
   // None of the methods worked?
   //
   if (EFI_ERROR (Status)) {
-    PrintDebug (L"Unable to find a way to %s memory at %x\n", OperationStr, StartAddress);
+    PrintDebug (L"Unable to find a way to %s memory at %Lx\n", OperationStr, StartAddress);
   }
 
   return Status;
@@ -389,7 +389,11 @@ CanWriteAtAddress (
   UINT8     *TestPtr;
   UINT8     OldValue;
 
-  TestPtr = (UINT8 *)(Address);
+  if (Address > MAX_UINTN) {
+    return FALSE;
+  }
+
+  TestPtr = (UINT8 *)(UINTN)Address;
   OldValue = *TestPtr;
 
   *TestPtr = *TestPtr + 1;
@@ -851,15 +855,15 @@ UefiMain (
   //
   Status = EnsureMemoryLock (VGA_ROM_ADDRESS, (UINT32)VGA_ROM_SIZE, UNLOCK);
   if (EFI_ERROR (Status)) {
-    PrintError (L"Unable to unlock VGA ROM memory at %04x, aborting\n", VGA_ROM_ADDRESS);
+    PrintError (L"Unable to unlock VGA ROM memory at %04Lx, aborting\n", VGA_ROM_ADDRESS);
     goto Exit;
   }
 
   //
   // Copy ROM stub in place and fill in the missing information.
   //
-  ZeroMem ((VOID *)VGA_ROM_ADDRESS, VGA_ROM_SIZE);
-  CopyMem ((VOID *)VGA_ROM_ADDRESS, INT10H_HANDLER, sizeof (INT10H_HANDLER));
+  ZeroMem ((VOID *)(UINTN)VGA_ROM_ADDRESS, VGA_ROM_SIZE);
+  CopyMem ((VOID *)(UINTN)VGA_ROM_ADDRESS, INT10H_HANDLER, sizeof (INT10H_HANDLER));
   Status = ShimVesaInformation (VGA_ROM_ADDRESS, &Int10hHandlerAddress);
   if (EFI_ERROR (Status)) {
     PrintError (L"VESA information could not be filled in, aborting\n");
@@ -868,7 +872,7 @@ UefiMain (
     // Convert from 32bit physical address to real mode segment address.
     NewInt10hHandlerEntry.Segment = (UINT16)((UINT32)VGA_ROM_ADDRESS >> 4);
     NewInt10hHandlerEntry.Offset  = (UINT16)(Int10hHandlerAddress - VGA_ROM_ADDRESS);
-    PrintDebug (L"VESA information filled in, Int10h handler address=%x (%04x:%04x)\n",
+    PrintDebug (L"VESA information filled in, Int10h handler address=%Lx (%04x:%04x)\n",
       Int10hHandlerAddress, NewInt10hHandlerEntry.Segment, NewInt10hHandlerEntry.Offset);
   }
 
@@ -877,14 +881,14 @@ UefiMain (
   //
   Status = EnsureMemoryLock (VGA_ROM_ADDRESS, (UINT32)VGA_ROM_SIZE, LOCK);
   if (EFI_ERROR (Status)) {
-    PrintDebug (L"Unable to lock VGA ROM memory at %x but this is not essential\n",
+    PrintDebug (L"Unable to lock VGA ROM memory at %Lx but this is not essential\n",
       VGA_ROM_ADDRESS);
   }
 
   //
   // Try to point the Int10h vector at shim entry point.
   //
-  IvtInt10hHandlerEntry = (IVT_ENTRY *)IVT_ADDRESS + 0x10;
+  IvtInt10hHandlerEntry = (IVT_ENTRY *)(UINTN)IVT_ADDRESS + 0x10;
   if (!EFI_ERROR (IvtAllocationStatus)) {
     IvtInt10hHandlerEntry->Segment = NewInt10hHandlerEntry.Segment;
     IvtInt10hHandlerEntry->Offset = NewInt10hHandlerEntry.Offset;
@@ -895,7 +899,7 @@ UefiMain (
     PrintDebug (L"Int10h IVT entry could not be modified but already pointing at %04x:%04x\n",
       IvtInt10hHandlerEntry->Segment, IvtInt10hHandlerEntry->Offset);
   } else {
-    PrintError (L"Unable to claim IVT area at %04x (error: %r)\n", IVT_ADDRESS, IvtAllocationStatus);
+    PrintError (L"Unable to claim IVT area at %04Lx (error: %r)\n", IVT_ADDRESS, IvtAllocationStatus);
     PrintError (L"Int10h IVT entry could not be modified and currently poiting\n");
     PrintError (L"at a wrong memory area (%04x:%04x instead of %04x:%04x).\n",
       IvtInt10hHandlerEntry->Segment, IvtInt10hHandlerEntry->Offset,
