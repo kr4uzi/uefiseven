@@ -87,15 +87,20 @@ EnsureMemoryLock (
   IN  MEMORY_LOCK_OPERATION   Operation
   );
 
-BOOLEAN
-IsInt10hHandlerDefined (
-  VOID
-  );
+#define VBE_ENTRY_OFFSET  0x200
 
 EFI_STATUS
-ShimVesaInformation (
-  IN  EFI_PHYSICAL_ADDRESS    StartAddress,
-  OUT EFI_PHYSICAL_ADDRESS    *EndAddress
+BuildVbeImage (
+  OUT UINT8                 *Image,
+  IN  UINTN                 Capacity,
+  IN  EFI_PHYSICAL_ADDRESS  Target
+  );
+
+VOID
+EFIAPI
+RefreshVbeMode (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
   );
 
 VOID

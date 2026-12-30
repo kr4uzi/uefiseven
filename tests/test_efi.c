@@ -238,27 +238,27 @@ static void test_video(void) {
   assert(SwitchVideoMode(123, 123) == EFI_UNSUPPORTED && mode_changes == 0);
   set_status = EFI_DEVICE_ERROR;
   assert(SwitchVideoMode(1024, 768) == EFI_DEVICE_ERROR && mode_changes == 1);
-  assert(CanDescribeVbeMode(1024, 768));
-  assert(!CanDescribeVbeMode(1920, 1200));
+  assert(CanDescribeVbeMode());
+  assert(mDisplayInfo.HorizontalResolution == 1920 && mDisplayInfo.VerticalResolution == 1080);
   set_status = EFI_SUCCESS;
   assert(SwitchVideoMode(1024, 768) == EFI_SUCCESS && mode_changes == 2);
   PrintVideoInfo(); // The sanitizer also checks all QueryMode allocations here.
   mDisplayInfo.FrameBufferSize = 1024 * 768 * 4;
   mDisplayInfo.FrameBufferBase = 0x100000000ULL - mDisplayInfo.FrameBufferSize;
-  assert(CanDescribeVbeMode(1024, 768));
+  assert(CanDescribeVbeMode());
   mDisplayInfo.FrameBufferBase++;
-  assert(!CanDescribeVbeMode(1024, 768));
+  assert(!CanDescribeVbeMode());
   mDisplayInfo.FrameBufferBase = 0x80000000;
   mDisplayInfo.FrameBufferSize--;
-  assert(!CanDescribeVbeMode(1024, 768));
+  assert(!CanDescribeVbeMode());
   mDisplayInfo.FrameBufferSize++;
   mDisplayInfo.PixelFormat = PixelBltOnly;
-  assert(!CanDescribeVbeMode(1024, 768));
+  assert(!CanDescribeVbeMode());
   mDisplayInfo.PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
   mDisplayInfo.PixelsPerScanLine = 0;
-  assert(!CanDescribeVbeMode(1024, 768));
+  assert(!CanDescribeVbeMode());
   mDisplayInfo.PixelsPerScanLine = 16384;
-  assert(!CanDescribeVbeMode(1024, 768));
+  assert(!CanDescribeVbeMode());
   mDisplayInfo = (DISPLAY_INFO){0};
   gST = NULL;
 }

@@ -2,17 +2,22 @@
 ## Summary
 UefiSeven is an efi module that enables Windows 7 to boot under UEFI Class 3 systems.
 
-Windows 7 does not fully support UEFI and relies on legacy BIOS interrupt 10 (Int10h) during initial graphics initialization.
-On computers without proper legacy support Windows 7 might freeze on 'Starting Windows' screen or fail with error code 0xc000000d.
-Some motherboards have 'CSM' or 'legacy' boot options to fix this problem but it is getting increasingly rare as Intel decided to get rid of legacy BIOS support by 2020, and the option is virtually non-existent on consumer mobile devices.
-UefiSeven installs a minimal Int10h handler in the memory before Windows boots up so that the boot process do not fail because of the missing interrupt.
+Windows 7 can require BIOS video services even during a UEFI boot.
+UefiSeven preserves an existing INT 10h handler by default. When the
+vector is empty, it can provide a small VBE handler without enabling CSM
+or installing a Windows driver.
 
-UefiSeven prefers a real 1024×768 GOP mode. When a larger framebuffer is
-available, it can present a centered 1024×768 VBE view with the physical
-scanline pitch. The firmware keeps its own resolution and framebuffer size.
-The console has priority. If it has no usable framebuffer, UefiSeven checks
-other GOP outputs, preferring those with active EDID. The whole surface must
-fit below 4 GiB because VBE uses a 32-bit framebuffer address.
+UefiSeven prefers the monitor’s advertised resolution if GOP supports it.
+Otherwise it keeps the current usable firmware mode. It exposes the full
+framebuffer with its real pitch and color order. VBE/DDC can return a
+validated EDID base block from the selected output. The whole framebuffer
+must fit below 4 GiB because VBE uses a 32-bit physical address.
+
+The handler normally occupies one reserved page below 640 KiB. At
+`ExitBootServices` it reads the physical output’s final mode, since the
+Windows loader can change resolution independently of the UEFI console.
+If low memory is exhausted, the legacy video ROM location is a fallback
+with a fixed mode table. That fallback cannot track later mode changes.
 
 Int10h handler comes with a macro, when enabled before compiling, that will enable serial console output which can be used to debug the handler itself.
 
@@ -105,8 +110,25 @@ Look for `UEFISEVEN_WPEINIT_0` on COM1 and a visible command prompt.
 The marker confirms that WinPE ran `startnet.cmd` and `wpeinit` returned zero.
 WinPE loads its built-in `msports.inf` to bind the serial port. A missing marker
 can also mean a serial port problem. Use the log to confirm which handler ran.
-With a locked VGA ROM and no INT 10h handler the display can stay on
-*Starting Windows* even after the marker appears.
+For an automated display test, use a fresh disk and an OVMF build with an
+empty INT 10h vector, such as Debian OVMF 2025.02. Install QEMU, OVMF,
+`mtools`, ImageMagick and English Tesseract OCR, then run the following.
+
+```sh
+python3 tests/smoke_pe31_display.py pe31.img --screenshot notepad.ppm
+```
+
+The test works on copies of the disk and firmware variables. It checks the
+guest vector against the log, compares VBE geometry with QEMU’s screen,
+types into Notepad and checks its Find dialog. With an already signed disk
+and matching pre-enrolled firmware variables, add
+`--secure-boot --vars /path/to/vars.fd` to require `SecureBoot=1`.
+
+**Hardware limit.** This test passes with QEMU standard VGA and CSM off.
+Use `--no-vga` to repeat it with only a Bochs MMIO display. The stock
+WinPE 3.1 VGA driver probes legacy VGA registers before querying VBE.
+The Bochs run reaches the serial marker but fails the screen check.
+The EFI handler cannot provide missing hardware registers.
 
 A Secure Boot test additionally requires firmware that trusts both UefiSeven
 and the Microsoft loader. This loader uses Microsoft Windows Production PCA
@@ -117,11 +139,12 @@ and the Microsoft loader. This loader uses Microsoft Windows Production PCA
 GitHub Actions runs these checks on each pull request.
 
 - `python3 tests/test_int10h.py -v` requires NASM and Python Unicorn 2.1.4.
-  It runs the assembled handler, including failure paths, in 16-bit emulation.
+  It emulates the assembled handler at both addresses, including VBE/DDC,
+  invalid requests, a withdrawn mode and interrupt returns.
 - `bash tests/test_efi.sh ../edk2` checks the production file, loader and display
   code with mock EFI services and sanitizers on x86-64 Linux. It also checks
   the complete path from GOP selection to VBE tables, including multiple
-  outputs, padded rows, mode changes and the interrupt handler boundary.
+  outputs, EDID validation, padded rows, stale console modes and loader changes.
 - `bash tests/smoke_ovmf.sh ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi`
   boots a disposable FAT disk under QEMU, checks that the firmware video
   handler is preserved and verifies the missing-loader log.

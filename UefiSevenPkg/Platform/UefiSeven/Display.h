@@ -127,14 +127,19 @@ ReadGopMode (
 
 BOOLEAN
 CanDescribeVbeMode (
-  IN UINTN Width,
-  IN UINTN Height
+  VOID
+  );
+
+#define EDID_BLOCK_SIZE  128
+
+VOID
+CopyVbeEdid (
+  OUT UINT8  *Block
   );
 
 EFI_STATUS
 PrepareVbeDisplay (
-  IN UINTN  Width,
-  IN UINTN  Height
+  VOID
   );
 
 BOOLEAN

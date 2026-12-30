@@ -51,6 +51,12 @@ InterruptHandlerEntry:
 
   DebugLog   StrInterruptHandlerEntry
 
+  ; The EFI handoff withdraws VBE if the final GOP surface is unusable.
+  cmp        ah, 0x4f
+  jne        .dispatch
+  test       byte [cs:VbeModeInfo], 1
+  jz         Unsupported
+.dispatch:
   cmp        ax, 0x4f00
   je         GetInfo
 
@@ -193,18 +199,68 @@ GetPmCapabilities:
 
 
 ReadEdid:
-  ; Function 15: implement VBE/DDC service
-  ; Inputs:
-  ;   AX    = 0x4f15
-  ;   BL    = report VBE/DDC capabilities
-  ;   ES:DI = null pointer
-  ; Outputs:
-  ;   AX    = return status
-  ;   BH    = approx. time in seconds to transfer EDID block
-  ;   BL    = DDC level supported
+  ; VBE/DDC 4F15h. Only the selected GOP's cached base block is available.
   DebugLog   StrReadEdid
+  test       cx, cx       ; controller zero
+  jnz        Unsupported
+  cmp        bl, 1        ; report capabilities or read EDID
+  ja         Unsupported
 
-  jmp        Unsupported  ; ax=0x014f
+  ; An absent block is all zeroes and would pass a checksum alone.
+  cmp        word [cs:EdidBlock], 0xff00
+  jne        Unsupported
+  cmp        word [cs:EdidBlock + 2], 0xffff
+  jne        Unsupported
+  cmp        word [cs:EdidBlock + 4], 0xffff
+  jne        Unsupported
+  cmp        word [cs:EdidBlock + 6], 0x00ff
+  jne        Unsupported
+  push       si
+  mov        si, EdidBlock
+  mov        cx, 128
+  xor        al, al
+.checksum:
+  add        al, [cs:si]
+  inc        si
+  loop       .checksum    ; restores CX to zero
+  pop        si
+  test       al, al
+  jnz        Unsupported
+
+  test       bl, bl
+  jnz        .read
+  mov        bx, 0x0102   ; DDC2, no blanking, one second rounded up
+  jmp        Success
+
+.read:
+  test       dx, dx       ; no extension blocks
+  jnz        Unsupported
+  mov        ax, es
+  or         ax, di
+  jz         Unsupported  ; null destination
+  mov        ax, di
+  add        ax, 127      ; final byte must fit the segment
+  jc         Unsupported
+  shr        ax, 4
+  push       dx
+  mov        dx, es
+  add        ax, dx       ; and must not wrap the real mode address space
+  pop        dx
+  jc         Unsupported
+
+  push       di
+  push       ds
+  push       si
+  push       cs
+  pop        ds
+  mov        si, EdidBlock
+  mov        cx, 128
+  cld
+  rep movsb
+  pop        si
+  pop        ds
+  pop        di
+  jmp        Success
 
 
 SetModeLegacy:
@@ -342,3 +398,7 @@ StrReadEdid:
 StrInterruptHandlerEntry:
   db 'InterruptHandlerEntry', 0x0a, 0
 %endif
+
+; The EFI producer fills the last 128 bytes in either build.
+EdidBlock:
+times 128 db 0

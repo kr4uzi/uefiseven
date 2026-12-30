@@ -15,7 +15,16 @@ SOURCE = Path(__file__).resolve().parents[1] / 'UefiSevenPkg/Platform/UefiSeven'
 ROM = 0xc0000
 RETURN = 0x51234
 STACK = 0x8000
-BUFFER = 0x30200
+EDID_SIZE = 128
+
+
+def edid_block():
+    data = bytearray(range(128))
+    data[:8] = b'\0' + b'\xff' * 6 + b'\0'
+    data[18:20] = bytes([1, 4])
+    data[126] = 0
+    data[127] = -sum(data[:127]) & 255
+    return bytes(data)
 
 
 def assemble(*args):
@@ -33,6 +42,8 @@ class Int10h(unittest.TestCase):
 
     def test_generated_code(self):
         self.assertEqual(self.image, assemble())
+        for image in (self.image, assemble('-DDEBUG')):
+            self.assertEqual(image[-EDID_SIZE:], bytes(EDID_SIZE))
 
     def test_regeneration_failure_preserves_header(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -56,26 +67,34 @@ class Int10h(unittest.TestCase):
             self.assertIn(b'INT10H_HANDLER[]', header.read_bytes())
             self.assertNotIn(b'\n', header.read_bytes().replace(b'\r\n', b''))
 
-    def invoke(self, ax, bx=0x1234, cx=0x4567, *, expected, mode=None, copy=None, debug=False):
+    def invoke(self, ax, bx=0x1234, cx=0x4567, *, expected, mode=None, copy=b'', debug=False,
+               dx=0xabcd, es=0x3000, di=0x200, edid=None, base=ROM, valid=True):
         cpu = Uc(UC_ARCH_X86, UC_MODE_16)
         cpu.mem_map(0, 1 << 20)
-        cpu.mem_write(ROM, assemble('-DDEBUG') if debug else self.image)
-        cpu.mem_write(ROM, b'I' * 256 + b'M' * 256)
-        cpu.mem_write(BUFFER - 1, b'?' * 258)
+        image = assemble('-DDEBUG') if debug else self.image
+        cpu.mem_write(base, image)
+        cpu.mem_write(base, b'I' * 256 + b'M' * 256 if valid else bytes(512))
+        if edid is not None:
+            cpu.mem_write(base + len(image) - EDID_SIZE, edid)
+        buffer = (es << 4) + di
+        start = max(buffer - 1, 0)
+        end = min(buffer + 257, 1 << 20)
+        cpu.mem_write(start, b'?' * (end - start))
         cpu.mem_write(STACK, struct.pack('<HHH', 0x1234, 0x5000, 0x602))
-        regs = dict(AX=ax, BX=bx, CX=cx, DX=0xabcd, DS=0x123, ES=0x3000,
-                    DI=0x200, SI=0x333, BP=0x444, SS=0, SP=STACK, CS=ROM >> 4, EFLAGS=0x402)
+        regs = dict(AX=ax, BX=bx, CX=cx, DX=dx, DS=0x123, ES=es,
+                    DI=di, SI=0x333, BP=0x444, SS=0, SP=STACK, CS=base >> 4, EFLAGS=0x402)
         for name, value in regs.items():
             cpu.reg_write(getattr(x86, 'UC_X86_REG_' + name), value)
         # Bound execution to turn a spin into a test failure. The debug version
         # must return even with a UART that never becomes ready.
-        cpu.emu_start(ROM + 512, RETURN, count=1500000 if debug else 2000)
+        cpu.emu_start(base + 512, RETURN, count=1500000 if debug else 2000)
         regs.update(CS=0x5000, IP=0x1234, SP=STACK + 6, EFLAGS=0x602, AX=expected)
         if mode is not None:
             regs['BX'] = mode
         for name, value in regs.items():
             self.assertEqual(cpu.reg_read(getattr(x86, 'UC_X86_REG_' + name)), value, name)
-        self.assertEqual(cpu.mem_read(BUFFER - 1, 258), b'?' + (copy or b'?') * 256 + b'?')
+        expected_bytes = b'?' * (buffer - start) + copy + b'?' * (end - buffer - len(copy))
+        self.assertEqual(cpu.mem_read(start, end - start), expected_bytes)
 
     def test_unsupported(self):
         for ax in (0x4f01, 0x4f02, 0x4f10, 0x4f15, 0x4fff):
@@ -85,13 +104,46 @@ class Int10h(unittest.TestCase):
             self.invoke(ax, expected=ax)
 
     def test_existing_modes(self):
-        self.invoke(0x4f00, expected=0x004f, copy=b'I')
+        self.invoke(0x4f00, expected=0x004f, copy=b'I' * 256)
         for mode in (0xf1, 0x40f1):
-            self.invoke(0x4f01, cx=mode, expected=0x004f, copy=b'M')
+            self.invoke(0x4f01, cx=mode, expected=0x004f, copy=b'M' * 256)
         self.invoke(0x4f02, bx=0x40f1, expected=0x004f)
         self.invoke(0x4f03, expected=0x004f, mode=0x40f1)
         self.invoke(0x0003, expected=0x0030)
         self.invoke(0x0012, expected=0x0020)
+
+    def test_withdrawn_mode(self):
+        for ax in (0x4f00, 0x4f01, 0x4f02, 0x4f03, 0x4f15):
+            self.invoke(ax, bx=0x40f1, cx=0xf1, valid=False, expected=0x014f)
+
+    def test_relocated_handler(self):
+        self.invoke(0x4f00, base=0x9d000, expected=0x004f, copy=b'I' * 256)
+        self.invoke(0x4f01, cx=0x40f1, base=0x9d000, expected=0x004f, copy=b'M' * 256)
+        block = edid_block()
+        self.invoke(0x4f15, bx=1, cx=0, dx=0, edid=block, base=0x9d000, expected=0x004f, copy=block)
+
+    def test_ddc(self):
+        block = edid_block()
+        self.invoke(0x4f15, bx=0, cx=0, es=0, di=0, edid=block, expected=0x004f, mode=0x0102)
+        for debug in (False, True):
+            self.invoke(0x4f15, bx=1, cx=0, dx=0, edid=block, expected=0x004f, copy=block, debug=debug)
+        self.invoke(0x4f15, bx=1, cx=0, dx=0, di=0xff80, edid=block, expected=0x004f, copy=block)
+
+    def test_invalid_edid(self):
+        block = edid_block()
+        # A bad header with a valid checksum must also fail.
+        bad_header = block[:7] + b'\x01' + block[8:127] + bytes([(block[127] - 1) & 255])
+        bad_sum = block[:127] + bytes([block[127] ^ 1])
+        for data in (None, bad_header, bad_sum):
+            for op in (0, 1):
+                self.invoke(0x4f15, bx=op, cx=0, dx=0, edid=data, expected=0x014f)
+
+    def test_ddc_unsupported(self):
+        for op, port, block in ((2, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 1), (1, 0, 0x100)):
+            with self.subTest(op=op, port=port, block=block):
+                self.invoke(0x4f15, bx=op, cx=port, dx=block, edid=edid_block(), expected=0x014f)
+        for es, di in ((0, 0), (0x3000, 0xff81), (0xffff, 0)):
+            self.invoke(0x4f15, bx=1, cx=0, dx=0, es=es, di=di, edid=edid_block(), expected=0x014f)
 
     def test_debug_without_uart(self):
         self.invoke(0x4f01, expected=0x014f, debug=True)

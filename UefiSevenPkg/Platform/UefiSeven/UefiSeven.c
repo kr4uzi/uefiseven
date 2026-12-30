@@ -19,6 +19,7 @@
 #include "Filesystem.h"
 #include "Int10hHandler.h"
 #include "Version.h"
+#include <Guid/GlobalVariable.h>
 
 
 /**
@@ -40,35 +41,35 @@ EFI_FILE_HANDLE             mVolumeRoot           = NULL;
 EFI_FILE_HANDLE             mLogFileHandle        = NULL;
 
 
-/**
-  Fills in VESA-compatible information about supported video modes
-  in the space left for this purpose at the beginning of the
-  generated VGA ROM assembly code.
-  (See VESA BIOS EXTENSION Core Functions Standard v3.0, p26+.)
+STATIC_ASSERT (sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO) == VBE_ENTRY_OFFSET, "Wrong INT 10h entry");
+STATIC_ASSERT (sizeof (INT10H_HANDLER) > VBE_ENTRY_OFFSET + EDID_BLOCK_SIZE, "Missing INT 10h code");
+STATIC_ASSERT (sizeof (INT10H_HANDLER) <= EFI_PAGE_SIZE, "Handler must fit in one low memory page");
 
-  @param[in] StartAddress Where to begin writing VESA information.
-  @param[in] EndAddress   Pointer to the next byte after the end
-                          of all video mode information data.
 
-  @retval EFI_SUCCESS     The operation was successful
-  @return other           The operation failed.
+STATIC
+VOID
+FillVbeMode (
+  IN OUT VBE_INFO  *VbeInfoFull
+  );
 
-**/
+
+/** Build the complete handler before touching its real-mode destination.
+    Far pointers are relative to Target, independent of the staging buffer. **/
 EFI_STATUS
-ShimVesaInformation (
-  IN  EFI_PHYSICAL_ADDRESS  StartAddress,
-  OUT EFI_PHYSICAL_ADDRESS  *EndAddress
+BuildVbeImage (
+  OUT UINT8                 *Image,
+  IN  UINTN                 Capacity,
+  IN  EFI_PHYSICAL_ADDRESS  Target
   )
 {
+  UINT32                Segment;
   VBE_INFO              *VbeInfoFull;
   VBE_INFO_BASE         *VbeInfo;
-  VBE_MODE_INFO         *VbeModeInfo;
   UINT8                 *BufferPtr;
-  UINT32                HorizontalOffsetPx;
-  UINT32                VerticalOffsetPx;
-  EFI_PHYSICAL_ADDRESS  FrameBufferBaseWithOffset;
 
-  if ((StartAddress == 0) || (StartAddress > MAX_UINTN) || (EndAddress == NULL)) {
+  if ((Image == NULL) || (Capacity < sizeof (INT10H_HANDLER)) ||
+      (Target < EFI_PAGE_SIZE) || ((Target & 0xF) != 0) ||
+      (Target > 0x100000 - sizeof (INT10H_HANDLER))) {
     return EFI_INVALID_PARAMETER;
   }
 
@@ -81,7 +82,7 @@ ShimVesaInformation (
   }
 
   // Console activity since selection can have changed the physical surface.
-  if (!ReadGopMode (mDisplayInfo.GOP) || !CanDescribeVbeMode (1024, 768)) {
+  if (!ReadGopMode (mDisplayInfo.GOP) || !CanDescribeVbeMode ()) {
     return EFI_UNSUPPORTED;
   }
 
@@ -89,167 +90,124 @@ ShimVesaInformation (
   // VESA general information.
   //
   // The assembly reserves these two blocks with NOPs, not zeroes.
-  VbeInfoFull = (VBE_INFO *)(UINTN)StartAddress;
-  ZeroMem (VbeInfoFull, sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO));
+  Segment = (UINT32)Target << 12;
+  CopyMem (Image, INT10H_HANDLER, sizeof (INT10H_HANDLER));
+  CopyVbeEdid (Image + sizeof (INT10H_HANDLER) - EDID_BLOCK_SIZE);
+  VbeInfoFull = (VBE_INFO *)Image;
+  ZeroMem (VbeInfoFull, sizeof (*VbeInfoFull));
   VbeInfo   = &VbeInfoFull->Base;
   BufferPtr = VbeInfoFull->Buffer;
   CopyMem (VbeInfo->Signature, "VESA", 4);
   VbeInfo->VesaVersion                  = 0x0300;
-  VbeInfo->OemNameAddress               = (UINT32)StartAddress << 12 | (UINT16)(UINTN)BufferPtr;
+  VbeInfo->OemNameAddress               = Segment | (UINT16)(BufferPtr - Image);
   CopyMem (BufferPtr, VENDOR_NAME, sizeof (VENDOR_NAME));
   BufferPtr += sizeof (VENDOR_NAME);
   VbeInfo->Capabilities                 = BIT0;     // DAC width supports 8-bit color mode
-  VbeInfo->ModeListAddress              = (UINT32)StartAddress << 12 | (UINT16)(UINTN)BufferPtr;
+  VbeInfo->ModeListAddress              = Segment | (UINT16)(BufferPtr - Image);
   *(UINT16 *)BufferPtr = 0x00F1;   // mode number
   BufferPtr += 2;
   *(UINT16 *)BufferPtr = 0xFFFF;   // mode list terminator
   BufferPtr += 2;
-  VbeInfo->VideoMem64K                  = (UINT16)MIN (((UINT64)mDisplayInfo.FrameBufferSize - 1) / 65536 + 1, MAX_UINT16);
   VbeInfo->OemSoftwareVersion           = 0x0000;
-  VbeInfo->VendorNameAddress            = (UINT32)StartAddress << 12 | (UINT16)(UINTN)BufferPtr;
+  VbeInfo->VendorNameAddress            = Segment | (UINT16)(BufferPtr - Image);
   CopyMem (BufferPtr, VENDOR_NAME, sizeof (VENDOR_NAME));
   BufferPtr += sizeof (VENDOR_NAME);
-  VbeInfo->ProductNameAddress           = (UINT32)StartAddress << 12 | (UINT16)(UINTN)BufferPtr;
+  VbeInfo->ProductNameAddress           = Segment | (UINT16)(BufferPtr - Image);
   CopyMem (BufferPtr, PRODUCT_NAME, sizeof (PRODUCT_NAME));
   BufferPtr += sizeof (PRODUCT_NAME);
-  VbeInfo->ProductRevAddress            = (UINT32)StartAddress << 12 | (UINT16)(UINTN)BufferPtr;
+  VbeInfo->ProductRevAddress            = Segment | (UINT16)(BufferPtr - Image);
   CopyMem (BufferPtr, PRODUCT_REVISION, sizeof (PRODUCT_REVISION));
   BufferPtr += sizeof (PRODUCT_REVISION);
 
-  //
-  // Basic VESA mode information.
-  //
-  VbeModeInfo = (VBE_MODE_INFO *)(VbeInfoFull + 1); // jump ahead by sizeof (VBE_INFO) ie. 256 bytes
-  // bit0: mode supported by present hardware configuration
-  // bit1: must be set for VBE v1.2+
-  // bit3: color mode
-  // bit4: graphics mode
-  // bit5: mode not VGA-compatible (do not access VGA I/O ports and registers)
-  // bit6: disable windowed memory mode = linear framebuffer only
-  // bit7: linear framebuffer supported
-  VbeModeInfo->ModeAttr                 = BIT7 | BIT6 | BIT5 | BIT4 | BIT3 | BIT1 | BIT0;
-
-  //
-  // Resolution.
-  //
-  VbeModeInfo->Width                    = 1024;   // as expected by Windows installer
-  VbeModeInfo->Height                   = 768;    // as expected by Windows installer
-  VbeModeInfo->CharCellWidth            = 8;      // used to calculate resolution in text modes
-  VbeModeInfo->CharCellHeight           = 16;     // used to calculate resolution in text modes
-
-  //
-  // Center visible image on screen using framebuffer offset.
-  //
-  HorizontalOffsetPx        = (mDisplayInfo.HorizontalResolution - 1024) / 2;
-  VerticalOffsetPx          = (mDisplayInfo.VerticalResolution - 768) / 2 * mDisplayInfo.PixelsPerScanLine;
-  FrameBufferBaseWithOffset = mDisplayInfo.FrameBufferBase
-                                + VerticalOffsetPx * 4      // 4 bytes per pixel
-                                + HorizontalOffsetPx * 4;   // 4 bytes per pixel
-
-  //
-  // Memory access (banking, windowing, paging).
-  //
-  VbeModeInfo->NumBanks                 = 1;      // disable memory banking
-  VbeModeInfo->BankSizeKB               = 0;      // disable memory banking
-  VbeModeInfo->LfbAddress               = (UINT32)FrameBufferBaseWithOffset;            // 32-bit physical address
-  VbeModeInfo->BytesPerScanLineLinear   = (UINT16)mDisplayInfo.PixelsPerScanLine * 4;   // logical bytes in linear modes
-  VbeModeInfo->BytesPerScanLine         = VbeModeInfo->BytesPerScanLineLinear;
-  VbeModeInfo->NumImagePagesLessOne     = 0;      // disable image paging
-  VbeModeInfo->NumImagesLessOneLinear   = 0;      // disable image paging
-  VbeModeInfo->WindowPositioningAddress = 0x0;    // force windowing to Function 5h
-  VbeModeInfo->WindowAAttr              = 0x0;    // window disabled
-  VbeModeInfo->WindowBAttr              = 0x0;    // window disabled
-  VbeModeInfo->WindowGranularityKB      = 0x0;    // window disabled ie. not relocatable
-  VbeModeInfo->WindowSizeKB             = 0x0;    // window disabled
-  VbeModeInfo->WindowAStartSegment      = 0x0;    // linear framebuffer only
-  VbeModeInfo->WindowBStartSegment      = 0x0;    // linear framebuffer only
-
-  //
-  // Color mode.
-  //
-  VbeModeInfo->NumPlanes                = 1;      // packed pixel mode
-  VbeModeInfo->MemoryModel              = 6;      // Direct Color
-  VbeModeInfo->DirectColorModeInfo      = BIT1;   // alpha bytes may be used by application
-  VbeModeInfo->BitsPerPixel             = 32;     // 8+8+8+8 bits per channel
-  VbeModeInfo->BlueMaskSizeLinear       = 8;
-  VbeModeInfo->GreenMaskSizeLinear      = 8;
-  VbeModeInfo->RedMaskSizeLinear        = 8;
-  VbeModeInfo->ReservedMaskSizeLinear   = 8;
-
-  if (mDisplayInfo.PixelFormat == PixelBlueGreenRedReserved8BitPerColor) {
-    VbeModeInfo->BlueMaskPosLinear      = 0;      // blue offset
-    VbeModeInfo->GreenMaskPosLinear     = 8;      // green offset
-    VbeModeInfo->RedMaskPosLinear       = 16;     // red offset
-    VbeModeInfo->ReservedMaskPosLinear  = 24;     // reserved offset
-  } else if (mDisplayInfo.PixelFormat == PixelRedGreenBlueReserved8BitPerColor) {
-    VbeModeInfo->RedMaskPosLinear       = 0;      // red offset
-    VbeModeInfo->GreenMaskPosLinear     = 8;      // green offset
-    VbeModeInfo->BlueMaskPosLinear      = 16;     // blue offset
-    VbeModeInfo->ReservedMaskPosLinear  = 24;     // alpha offset
-  } else {
-    PrintError (L"Unsupported value of PixelFormat (%d), aborting\n", mDisplayInfo.PixelFormat);
-    return EFI_UNSUPPORTED;
-  }
-
-  //
-  // Other.
-  //
-  VbeModeInfo->OffScreenAddress         = 0;      // reserved, always set to 0
-  VbeModeInfo->OffScreenSizeKB          = 0;      // reserved, always set to 0
-  VbeModeInfo->MaxPixelClockHz          = 0;      // maximum available refresh rate
-  VbeModeInfo->Vbe3                     = 0x01;   // reserved, always set to 1
-
-  *EndAddress = (UINTN)(VbeModeInfo + 1);         // jump ahead by sizeof (VBE_MODE_INFO) ie. 256 bytes
-
+  FillVbeMode (VbeInfoFull);
   return EFI_SUCCESS;
 }
 
 
-/**
-  Checkes if an Int10h handler is already defined in the
-  Interrupt Vector Table (IVT), points to somewhere
-  within VGA ROM memory and this memory is not filled
-  with protective opcodes.
-
-  @retval TRUE            An Int10h handler was found in IVT.
-  @retval FALSE           An Int10h handler was not found in IVT.
-
-**/
-BOOLEAN
-IsInt10hHandlerDefined (
-  VOID
+/** Format only the fields that can change when a loader switches GOP mode.
+    This path also runs at ExitBootServices and must not call EFI services. **/
+STATIC
+VOID
+FillVbeMode (
+  IN OUT VBE_INFO  *VbeInfoFull
   )
 {
-  CONST STATIC UINT8    PROTECTIVE_OPCODE_1 = 0xFF;
-  CONST STATIC UINT8    PROTECTIVE_OPCODE_2 = 0x00;
-  IVT_ENTRY             *Int10hEntry;
-  UINTN                 Int10hHandler;
-  UINT8                 Opcode;
+  VBE_MODE_INFO  *Mode;
+  BOOLEAN        Bgr;
 
-  // Fetch 10h entry in IVT.
-  Int10hEntry = (IVT_ENTRY *)(UINTN)IVT_ADDRESS + 0x10;
-  // Convert handler address from real mode segment address to 32bit physical address.
-  Int10hHandler = (Int10hEntry->Segment << 4) + Int10hEntry->Offset;
+  VbeInfoFull->Base.VideoMem64K = (UINT16)MIN (((UINT64)mDisplayInfo.FrameBufferSize - 1) / 65536 + 1, MAX_UINT16);
+  Mode = (VBE_MODE_INFO *)(VbeInfoFull + 1);
+  ZeroMem (Mode, sizeof (*Mode));
 
-  if ((Int10hHandler >= VGA_ROM_ADDRESS) && (Int10hHandler < (VGA_ROM_ADDRESS + VGA_ROM_SIZE))) {
-    PrintDebug (L"Int10h IVT entry points at location within VGA ROM memory area (%04x:%04x)\n",
-      Int10hEntry->Segment, Int10hEntry->Offset);
+  // Supported, color, graphics, non-VGA compatible, linear framebuffer only.
+  Mode->ModeAttr               = BIT7 | BIT6 | BIT5 | BIT4 | BIT3 | BIT1 | BIT0;
+  Mode->Width                  = (UINT16)mDisplayInfo.HorizontalResolution;
+  Mode->Height                 = (UINT16)mDisplayInfo.VerticalResolution;
+  Mode->CharCellWidth          = 8;
+  Mode->CharCellHeight         = 16;
+  Mode->NumBanks               = 1;
+  Mode->LfbAddress             = (UINT32)mDisplayInfo.FrameBufferBase;
+  Mode->BytesPerScanLineLinear = (UINT16)(mDisplayInfo.PixelsPerScanLine * 4);
+  Mode->BytesPerScanLine       = Mode->BytesPerScanLineLinear;
 
-    Opcode = *((UINT8 *)Int10hHandler);
-    if ((Opcode == PROTECTIVE_OPCODE_1) || (Opcode == PROTECTIVE_OPCODE_2)) {
-      PrintDebug (L"First Int10h handler instruction at %04x:%04x (%02x) not valid, rejecting handler\n",
-        Int10hEntry->Segment, Int10hEntry->Offset, Opcode);
-      return FALSE;
-    } else {
-      PrintDebug (L"First Int10h handler instruction at %04x:%04x (%02x) valid, accepting handler\n",
-        Int10hEntry->Segment, Int10hEntry->Offset, Opcode);
-      return TRUE;
-    }
-  } else {
-    PrintDebug (L"Int10h IVT entry points at location (%04x:%04x) outside VGA ROM memory area (%04Lx..%04Lx), rejecting handler\n",
-      Int10hEntry->Segment, Int10hEntry->Offset, VGA_ROM_ADDRESS, VGA_ROM_ADDRESS+VGA_ROM_SIZE);
-    return FALSE;
+  Bgr = mDisplayInfo.PixelFormat == PixelBlueGreenRedReserved8BitPerColor;
+  Mode->NumPlanes              = 1;
+  Mode->MemoryModel            = 6; // Direct color
+  Mode->DirectColorModeInfo    = BIT1;
+  Mode->BitsPerPixel           = 32;
+  Mode->RedMaskSizeLinear      = 8;
+  Mode->GreenMaskSizeLinear    = 8;
+  Mode->BlueMaskSizeLinear     = 8;
+  Mode->ReservedMaskSizeLinear = 8;
+  Mode->RedMaskPosLinear       = Bgr ? 16 : 0;
+  Mode->GreenMaskPosLinear     = 8;
+  Mode->BlueMaskPosLinear      = Bgr ? 0 : 16;
+  Mode->ReservedMaskPosLinear  = 24;
+  Mode->Vbe3                   = 1;
+
+  // Legacy clients may use the original direct-color fields for linear modes.
+  CopyMem (&Mode->RedMaskSize, &Mode->RedMaskSizeLinear, 8);
+}
+
+
+/** A loader can select a different GOP mode after StartImage. Only refresh
+    our reserved page. Do not call GOP methods, log or allocate memory here. **/
+VOID
+EFIAPI
+RefreshVbeMode (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  VBE_INFO  *Info;
+
+  Info = (VBE_INFO *)Context;
+  if (!ReadGopMode (mDisplayInfo.GOP) || !CanDescribeVbeMode ()) {
+    // Withdraw the mode rather than publish a stale physical address.
+    ZeroMem (Info, sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO));
+    return;
   }
+  FillVbeMode (Info);
+}
+
+
+/** Leave firmware vectors alone unless the known video ROM location
+    contains a placeholder. Never dereference an unknown destination. **/
+STATIC
+BOOLEAN
+HasVideoHandler (
+  IN IVT_ENTRY  Entry
+  )
+{
+  UINTN  Address;
+  UINT8  Opcode;
+
+  Address = (Entry.Segment << 4) + Entry.Offset;
+  if ((Address < VGA_ROM_ADDRESS) || (Address >= VGA_ROM_ADDRESS + VGA_ROM_SIZE)) {
+    return Address != 0;
+  }
+  Opcode = *(UINT8 *)Address;
+  return (Opcode != 0) && (Opcode != 0xFF);
 }
 
 
@@ -682,7 +640,11 @@ UefiMain (
   IN EFI_SYSTEM_TABLE   *SystemTable
   )
 {
-  EFI_PHYSICAL_ADDRESS    Int10hHandlerAddress;
+  EFI_PHYSICAL_ADDRESS    Target;
+  UINT8                   Image[sizeof (INT10H_HANDLER)];
+  IVT_ENTRY               OriginalEntry = { 0, 0 };
+  BOOLEAN                 ReservedPage = FALSE;
+  EFI_EVENT               ModeEvent = NULL;
   IVT_ENTRY               *IvtInt10hHandlerEntry;
   IVT_ENTRY               NewInt10hHandlerEntry;
   EFI_PHYSICAL_ADDRESS    IvtAddress;
@@ -792,6 +754,16 @@ UefiMain (
   }
 
   PrintDebug (L"UefiSeven %s\n", VERSION);
+  if (mLogToFile || mVerboseMode) {
+    EFI_GUID  Global = EFI_GLOBAL_VARIABLE;
+    UINT8     Enabled;
+    UINTN     Size = sizeof (Enabled);
+
+    Status = gST->RuntimeServices->GetVariable (L"SecureBoot", &Global, NULL, &Size, &Enabled);
+    if (!EFI_ERROR (Status) && (Size == sizeof (Enabled))) {
+      PrintDebug (L"SecureBoot=%u\n", (UINT32)Enabled);
+    }
+  }
 
   if (mVerboseMode) {
     PrintDebug (L"You are running in verbose mode, press Enter to continue\n");
@@ -806,30 +778,13 @@ UefiMain (
   //}
 
   //
-  // Windows 7 prefers a 1024x768 resolution.
-  //
-  Status = PrepareVbeDisplay (1024, 768);
-  if (EFI_ERROR (Status)) {
-    PrintError (L"No usable 1024x768 linear framebuffer for VBE (%r). Skipping the video shim.\n", Status);
-    goto Exit;
-  }
-  if (mVerboseMode || mLogToFile) {
-    PrintVideoInfo ();
-  }
-
-  // Only the VBE table describes a smaller view. The firmware continues
-  // to own the physical resolution, scanline pitch and framebuffer size.
-  if (!MatchCurrentResolution (1024, 768)) {
-    PrintDebug (L"Using a centered 1024x768 VBE view on %ux%u GOP.\n",
-      mDisplayInfo.HorizontalResolution, mDisplayInfo.VerticalResolution);
-  }
-
-  //
   // Only install a handler if we own the IVT page. In particular, a
   // forced replacement must never release a firmware-owned allocation.
   //
-  if ((!mForceFakeVesa || EFI_ERROR (IvtAllocationStatus)) && IsInt10hHandlerDefined ()) {
-    PrintDebug (L"Preserving existing Int10h handler\n");
+  IvtInt10hHandlerEntry = (IVT_ENTRY *)(UINTN)IVT_ADDRESS + 0x10;
+  OriginalEntry = *IvtInt10hHandlerEntry;
+  if ((!mForceFakeVesa || EFI_ERROR (IvtAllocationStatus)) && HasVideoHandler (OriginalEntry)) {
+    PrintDebug (L"Preserving existing Int10h handler at %04x:%04x\n", OriginalEntry.Segment, OriginalEntry.Offset);
     goto Exit;
   }
   if (EFI_ERROR (IvtAllocationStatus)) {
@@ -837,81 +792,66 @@ UefiMain (
     goto Exit;
   }
 
-  //
-  // Sanity checks.
-  //
-  if (sizeof (INT10H_HANDLER) > VGA_ROM_SIZE) {
-    PrintError (L"Shim size bigger than allowed (%u > %u), aborting\n",
-      sizeof (INT10H_HANDLER), VGA_ROM_SIZE);
+  Status = PrepareVbeDisplay ();
+  if (EFI_ERROR (Status)) {
+    PrintError (L"No usable linear framebuffer for VBE (%r). Skipping the video shim.\n", Status);
     goto Exit;
   }
-
-  //
-  // Unlock VGA ROM memory area for writing first.
-  //
-  Status = EnsureMemoryLock (VGA_ROM_ADDRESS, (UINT32)VGA_ROM_SIZE, UNLOCK);
-  if (EFI_ERROR (Status)) {
-    PrintError (L"Unable to unlock VGA ROM memory at %04Lx, aborting\n", VGA_ROM_ADDRESS);
-    goto Exit;
+  if (mVerboseMode || mLogToFile) {
+    PrintVideoInfo ();
   }
 
-  //
-  // Copy ROM stub in place and fill in the missing information.
-  //
-  ZeroMem ((VOID *)(UINTN)VGA_ROM_ADDRESS, VGA_ROM_SIZE);
-  CopyMem ((VOID *)(UINTN)VGA_ROM_ADDRESS, INT10H_HANDLER, sizeof (INT10H_HANDLER));
-  Status = ShimVesaInformation (VGA_ROM_ADDRESS, &Int10hHandlerAddress);
-  if (EFI_ERROR (Status)) {
-    PrintError (L"VESA information could not be filled in, aborting\n");
-    EnsureMemoryLock (VGA_ROM_ADDRESS, (UINT32)VGA_ROM_SIZE, LOCK);
-    goto Exit;
+  // Reserve one page across ExitBootServices. This keeps the mode table
+  // writable without touching the video ROM on systems with free low RAM.
+  Target = 0x9FFFF;
+  Status = gBS->AllocatePages (AllocateMaxAddress, EfiReservedMemoryType, 1, &Target);
+  if (!EFI_ERROR (Status)) {
+    ReservedPage = TRUE;
+    PrintDebug (L"Reserved a low memory page for Int10h at %Lx\n", Target);
   } else {
-    // Convert from 32bit physical address to real mode segment address.
-    NewInt10hHandlerEntry.Segment = (UINT16)((UINT32)VGA_ROM_ADDRESS >> 4);
-    NewInt10hHandlerEntry.Offset  = (UINT16)(Int10hHandlerAddress - VGA_ROM_ADDRESS);
-    PrintDebug (L"VESA information filled in, Int10h handler address=%Lx (%04x:%04x)\n",
-      Int10hHandlerAddress, NewInt10hHandlerEntry.Segment, NewInt10hHandlerEntry.Offset);
+    Target = VGA_ROM_ADDRESS;
+    PrintDebug (L"No low memory page (%r). Trying the fixed video ROM location.\n", Status);
   }
-
-  //
-  // Lock VGA ROM memory area to prevent further writes.
-  //
-  Status = EnsureMemoryLock (VGA_ROM_ADDRESS, (UINT32)VGA_ROM_SIZE, LOCK);
+  Status = BuildVbeImage (Image, sizeof (Image), Target);
   if (EFI_ERROR (Status)) {
-    PrintDebug (L"Unable to lock VGA ROM memory at %Lx but this is not essential\n",
-      VGA_ROM_ADDRESS);
+    PrintError (L"Cannot build VBE image (%r), leaving vector unchanged\n", Status);
+    goto Exit;
   }
-
-  // A readable opcode is not sufficient evidence that the whole handler
-  // is present. Leave the interrupt vector alone on a failed readback.
-  if (CompareMem ((VOID *)(UINTN)Int10hHandlerAddress, INT10H_HANDLER + NewInt10hHandlerEntry.Offset,
-                  sizeof (INT10H_HANDLER) - NewInt10hHandlerEntry.Offset) != 0) {
-    PrintError (L"Int10h handler readback failed, leaving vector unchanged\n");
+  if (!ReservedPage && EFI_ERROR (EnsureMemoryLock (Target, (UINT32)VGA_ROM_SIZE, UNLOCK))) {
+    PrintError (L"No low memory page or writable video ROM available\n");
     goto Exit;
   }
 
-  //
-  // Try to point the Int10h vector at shim entry point.
-  //
-  IvtInt10hHandlerEntry = (IVT_ENTRY *)(UINTN)IVT_ADDRESS + 0x10;
-  IvtInt10hHandlerEntry->Segment = NewInt10hHandlerEntry.Segment;
-  IvtInt10hHandlerEntry->Offset = NewInt10hHandlerEntry.Offset;
+  CopyMem ((VOID *)(UINTN)Target, Image, sizeof (Image));
+  if (!ReservedPage && EFI_ERROR (EnsureMemoryLock (Target, (UINT32)VGA_ROM_SIZE, LOCK))) {
+    PrintDebug (L"Unable to lock VGA ROM memory at %Lx\n", Target);
+  }
+  if (CompareMem ((VOID *)(UINTN)Target, Image, sizeof (Image)) != 0) {
+    PrintError (L"Int10h image readback failed, leaving vector unchanged\n");
+    goto Exit;
+  }
+
+  if (ReservedPage) {
+    Status = gBS->CreateEvent (EVT_SIGNAL_EXIT_BOOT_SERVICES, TPL_NOTIFY, RefreshVbeMode,
+                              (VOID *)(UINTN)Target, &ModeEvent);
+    if (EFI_ERROR (Status)) {
+      PrintError (L"Cannot track the final GOP mode (%r)\n", Status);
+      goto Exit;
+    }
+  }
+
+  NewInt10hHandlerEntry.Segment = (UINT16)(Target >> 4);
+  NewInt10hHandlerEntry.Offset  = VBE_ENTRY_OFFSET;
+  *IvtInt10hHandlerEntry = NewInt10hHandlerEntry;
+  if (CompareMem (IvtInt10hHandlerEntry, &NewInt10hHandlerEntry, sizeof (IVT_ENTRY)) != 0) {
+    *IvtInt10hHandlerEntry = OriginalEntry;
+    PrintError (L"Int10h IVT readback failed\n");
+    goto Exit;
+  }
   InstalledHandler = TRUE;
   PrintDebug (L"Int10h IVT entry modified to point at %04x:%04x\n",
     IvtInt10hHandlerEntry->Segment, IvtInt10hHandlerEntry->Offset);
-
-  //
-  // Double check if the handler has been installed properly
-  //
-  if (IsInt10hHandlerDefined ()) {
-    PrintDebug (L"Pre-boot Int10h sanity check success\n");
-  } else {
-    PrintError (L"Pre-boot Int10h sanity check failed\n");
-    PrintError (L"Press Enter to continue.\n");
-    if (!mSkipErrors) {
-      WaitForEnter (FALSE);
-    }
-  }
+  PrintDebug (L"Pre-boot Int10h sanity check success\n");
 
   Exit:
 
@@ -945,6 +885,19 @@ UefiMain (
   FreePool (LaunchPath);
 
   Cleanup:
+  if (ModeEvent != NULL) {
+    gBS->CloseEvent (ModeEvent);
+  }
+  // A returning loader did not take ownership. Do not leave a dangling
+  // vector, or release memory if the child installed another handler.
+  if (ReservedPage && InstalledHandler &&
+      (CompareMem (IvtInt10hHandlerEntry, &NewInt10hHandlerEntry, sizeof (IVT_ENTRY)) == 0)) {
+    *IvtInt10hHandlerEntry = OriginalEntry;
+    InstalledHandler = FALSE;
+  }
+  if (ReservedPage && !InstalledHandler) {
+    gBS->FreePages (Target, 1);
+  }
   if (!EFI_ERROR (IvtAllocationStatus) && !InstalledHandler) {
     gBS->FreePages (IvtAddress, 1);
   }

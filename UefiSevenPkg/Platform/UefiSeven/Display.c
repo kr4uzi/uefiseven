@@ -17,6 +17,8 @@
 #include "Util.h"
 #include <Protocol/EdidActive.h>
 
+STATIC EFI_HANDLE  mVbeOutput;
+
 
 /**
   -----------------------------------------------------------------------------
@@ -248,15 +250,15 @@ UsableLayout (
   IN EFI_GRAPHICS_PIXEL_FORMAT  Format
   )
 {
-  return (PixelsPerScanLine >= Width) && (PixelsPerScanLine <= MAX_UINT16 / 4) &&
+  return (Width != 0) && (Height != 0) &&
+         (PixelsPerScanLine >= Width) && (PixelsPerScanLine <= MAX_UINT16 / 4) &&
          (Height <= MAX_UINT16) &&
          ((Format == PixelBlueGreenRedReserved8BitPerColor) ||
           (Format == PixelRedGreenBlueReserved8BitPerColor));
 }
 
 
-/** Try real modes, preferring an exact match. Keep a usable current
-    surface in preference to switching to an arbitrary larger mode. **/
+/** Try an exact timing, or any usable mode if no timing was supplied. **/
 EFI_STATUS
 SwitchVideoMode (
   IN UINTN  Width,
@@ -265,73 +267,58 @@ SwitchVideoMode (
 {
   EFI_GRAPHICS_OUTPUT_PROTOCOL          *Gop;
   EFI_GRAPHICS_OUTPUT_MODE_INFORMATION  *Info;
-  EFI_STATUS                            Status;
   EFI_STATUS                            Result;
   UINTN                                 Size;
   UINT32                                Index;
   UINT32                                MaxMode;
-  UINTN                                 Pass;
+  UINT32                                Original;
   BOOLEAN                               Match;
-  BOOLEAN                               Exact;
-
-  if ((Width == 0) || (Height == 0)) {
-    return EFI_INVALID_PARAMETER;
-  }
-  if (EFI_ERROR (EnsureDisplayAvailable ()) || (mDisplayInfo.Protocol != GOP)) {
-    return EFI_UNSUPPORTED;
-  }
+  BOOLEAN                               AnyMode;
 
   Gop = mDisplayInfo.GOP;
   if (!ReadGopMode (Gop) || (Gop->QueryMode == NULL) || (Gop->SetMode == NULL)) {
     return EFI_UNSUPPORTED;
   }
-  if (CanDescribeVbeMode (Width, Height) && MatchCurrentResolution (Width, Height)) {
+  AnyMode = (Width == 0) && (Height == 0);
+  if (CanDescribeVbeMode () && (AnyMode || MatchCurrentResolution (Width, Height))) {
     return EFI_SUCCESS;
   }
 
-  Result  = EFI_UNSUPPORTED;
+  Result = EFI_UNSUPPORTED;
   MaxMode = Gop->Mode->MaxMode;
-  for (Pass = 0; Pass < 2; Pass++) {
-    if ((Pass != 0) && CanDescribeVbeMode (Width, Height)) {
+  Original = CanDescribeVbeMode () ? Gop->Mode->Mode : MaxMode;
+  for (Index = 0; Index < MaxMode; Index++) {
+    Info = NULL;
+    Size = 0;
+    if (EFI_ERROR (Gop->QueryMode (Gop, Index, &Size, &Info)) || (Info == NULL)) {
+      continue;
+    }
+    Match = (Size >= sizeof (*Info)) &&
+            (AnyMode || ((Info->HorizontalResolution == Width) && (Info->VerticalResolution == Height))) &&
+            UsableLayout (Info->HorizontalResolution, Info->VerticalResolution,
+                          Info->PixelsPerScanLine, Info->PixelFormat);
+    FreePool (Info);
+    if (!Match) {
+      continue;
+    }
+
+    // Only the active mode reports the actual framebuffer address and size.
+    Result = Gop->SetMode (Gop, Index);
+    if (!ReadGopMode (Gop)) {
+      Result = EFI_DEVICE_ERROR;
       break;
     }
-    for (Index = 0; Index < MaxMode; Index++) {
-      Info = NULL;
-      Size = 0;
-      Status = Gop->QueryMode (Gop, Index, &Size, &Info);
-      if (EFI_ERROR (Status) || (Info == NULL)) {
-        continue;
-      }
-      Match = FALSE;
-      if (Size >= sizeof (*Info)) {
-        Exact = (Info->HorizontalResolution == Width) && (Info->VerticalResolution == Height);
-        Match = (Exact == (Pass == 0)) &&
-                (Info->HorizontalResolution >= Width) && (Info->VerticalResolution >= Height) &&
-                UsableLayout (Info->HorizontalResolution, Info->VerticalResolution,
-                              Info->PixelsPerScanLine, Info->PixelFormat);
-      }
-      FreePool (Info);
-      if (!Match) {
-        continue;
-      }
-
-      // QueryMode cannot tell us the framebuffer address or its extent.
-      Result = Gop->SetMode (Gop, Index);
-      if (!ReadGopMode (Gop)) {
-        return EFI_DEVICE_ERROR;
-      }
-      if (EFI_ERROR (Result)) {
-        PrintDebug (L"Failed to switch to mode %u (%r).\n", Index, Result);
-        continue;
-      }
-      if (CanDescribeVbeMode (Width, Height) &&
-          ((Pass != 0) || MatchCurrentResolution (Width, Height))) {
+    if (!EFI_ERROR (Result)) {
+      if (CanDescribeVbeMode () && (AnyMode || MatchCurrentResolution (Width, Height))) {
         return EFI_SUCCESS;
       }
       Result = EFI_UNSUPPORTED;
     }
   }
-
+  if ((Original < MaxMode) && !CanDescribeVbeMode ()) {
+    Gop->SetMode (Gop, Original);
+    ReadGopMode (Gop);
+  }
   return Result;
 }
 
@@ -339,15 +326,13 @@ SwitchVideoMode (
 /** Check the actual active surface before narrowing it to VBE fields. **/
 BOOLEAN
 CanDescribeVbeMode (
-  IN UINTN Width,
-  IN UINTN Height
+  VOID
   )
 {
   UINT32 Pitch;
   UINT32 Bytes;
 
-  if ((Width == 0) || (Height == 0) || (mDisplayInfo.Protocol != GOP) ||
-      (mDisplayInfo.HorizontalResolution < Width) || (mDisplayInfo.VerticalResolution < Height) ||
+  if ((mDisplayInfo.Protocol != GOP) ||
       !UsableLayout (mDisplayInfo.HorizontalResolution, mDisplayInfo.VerticalResolution,
                      mDisplayInfo.PixelsPerScanLine, mDisplayInfo.PixelFormat)) {
     return FALSE;
@@ -362,26 +347,106 @@ CanDescribeVbeMode (
 }
 
 
-/** Try a single output. A failed SetMode can leave a valid larger surface. **/
+/** Only use the active EDID from the same handle as the framebuffer. **/
 STATIC
-BOOLEAN
-TryVbeOutput (
-  IN EFI_HANDLE  Handle,
-  IN UINTN       Width,
-  IN UINTN       Height
+CONST UINT8 *
+ActiveEdid (
+  IN EFI_HANDLE  Handle
+  )
+{
+  STATIC CONST UINT8        Header[] = { 0, 255, 255, 255, 255, 255, 255, 0 };
+  EFI_EDID_ACTIVE_PROTOCOL  *Edid;
+  EFI_STATUS                Status;
+  UINTN                     Index;
+  UINT8                     Sum;
+
+  Edid = NULL;
+  Status = gBS->HandleProtocol (Handle, &gEfiEdidActiveProtocolGuid, (VOID **)&Edid);
+  if (EFI_ERROR (Status) || (Edid == NULL) || (Edid->Edid == NULL) ||
+      (Edid->SizeOfEdid < EDID_BLOCK_SIZE) || (Edid->Edid[18] != 1) ||
+      (CompareMem (Edid->Edid, Header, sizeof (Header)) != 0)) {
+    return NULL;
+  }
+
+  Sum = 0;
+  for (Index = 0; Index < EDID_BLOCK_SIZE; Index++) {
+    Sum += Edid->Edid[Index];
+  }
+  return (Sum == 0) ? Edid->Edid : NULL;
+}
+
+
+STATIC
+EFI_GRAPHICS_OUTPUT_PROTOCOL *
+OutputGop (
+  IN EFI_HANDLE  Handle
   )
 {
   EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
-  EFI_STATUS                    Status;
 
   Gop = NULL;
-  Status = gBS->HandleProtocol (Handle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop);
-  if (EFI_ERROR (Status) || !ReadGopMode (Gop)) {
+  if ((Handle == NULL) ||
+      EFI_ERROR (gBS->HandleProtocol (Handle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop))) {
+    return NULL;
+  }
+  return Gop;
+}
+
+
+/** Cache the base block for INT 10h without advertising unavailable extensions. **/
+VOID
+CopyVbeEdid (
+  OUT UINT8  *Block
+  )
+{
+  CONST UINT8  *Data;
+
+  if ((mVbeOutput == NULL) || (OutputGop (mVbeOutput) != mDisplayInfo.GOP)) {
+    return;
+  }
+  Data = ActiveEdid (mVbeOutput);
+  if (Data != NULL) {
+    CopyMem (Block, Data, EDID_BLOCK_SIZE);
+    Block[127] += Block[126];
+    Block[126] = 0;
+  }
+}
+
+
+/** Use the preferred timing if the monitor supplies a progressive one. **/
+STATIC
+BOOLEAN
+TryVbeOutput (
+  IN EFI_HANDLE  Handle
+  )
+{
+  CONST UINT8  *Data;
+  UINTN        Width;
+  UINTN        Height;
+
+  if (!ReadGopMode (OutputGop (Handle))) {
     return FALSE;
   }
 
-  SwitchVideoMode (Width, Height);
-  return CanDescribeVbeMode (Width, Height);
+  Width = Height = 0;
+  Data = ActiveEdid (Handle);
+  // EDID 1.x, preferred timing flag, nonzero pixel clock and no interlace.
+  if ((Data != NULL) && ((Data[24] & BIT1) != 0) && ((Data[54] | Data[55]) != 0) &&
+      ((Data[71] & BIT7) == 0)) {
+    Width  = Data[56] | ((Data[58] & 0xF0) << 4);
+    Height = Data[59] | ((Data[61] & 0xF0) << 4);
+  }
+  if ((Width != 0) && (Height != 0)) {
+    SwitchVideoMode (Width, Height);
+  }
+  if (!CanDescribeVbeMode ()) {
+    SwitchVideoMode (0, 0);
+    if (!CanDescribeVbeMode ()) {
+      return FALSE;
+    }
+  }
+  mVbeOutput = Handle;
+  return TRUE;
 }
 
 
@@ -389,45 +454,54 @@ TryVbeOutput (
     physical outputs, trying those with active EDID before the others. **/
 EFI_STATUS
 PrepareVbeDisplay (
-  IN UINTN  Width,
-  IN UINTN  Height
+  VOID
   )
 {
-  EFI_HANDLE                *Handles;
-  EFI_EDID_ACTIVE_PROTOCOL  *Edid;
-  EFI_STATUS                Status;
-  UINTN                     Count;
-  UINTN                     Index;
-  UINTN                     Pass;
-  BOOLEAN                   Active;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Output;
+  EFI_PHYSICAL_ADDRESS          ConsoleBase;
+  BOOLEAN                       Splitter = FALSE;
+  EFI_HANDLE                    *Handles;
+  EFI_STATUS                    Status;
+  UINTN                         Count;
+  UINTN                         Index;
+  UINTN                         Pass;
 
-  if ((Width == 0) || (Height == 0)) {
-    return EFI_INVALID_PARAMETER;
-  }
-  if ((gST->ConsoleOutHandle != NULL) && TryVbeOutput (gST->ConsoleOutHandle, Width, Height)) {
-    return EFI_SUCCESS;
-  }
-
+  mVbeOutput = NULL;
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiGraphicsOutputProtocolGuid, NULL, &Count, &Handles);
   if (EFI_ERROR (Status)) {
-    return Status;
+    return TryVbeOutput (gST->ConsoleOutHandle) ? EFI_SUCCESS : Status;
+  }
+
+  // The console splitter can retain a stale mode when a loader programs
+  // the physical display directly. Prefer the GOP backing that console.
+  ConsoleBase = ReadGopMode (OutputGop (gST->ConsoleOutHandle)) ? mDisplayInfo.FrameBufferBase : 0;
+  for (Index = 0; (ConsoleBase != 0) && (Index < Count); Index++) {
+    Output = OutputGop (Handles[Index]);
+    if ((Handles[Index] != gST->ConsoleOutHandle) && (Output != NULL) && (Output->Mode != NULL) &&
+        (Output->Mode->FrameBufferBase == ConsoleBase)) {
+      Splitter = TRUE;
+      if (TryVbeOutput (Handles[Index])) {
+        goto Found;
+      }
+    }
+  }
+  if (!Splitter && TryVbeOutput (gST->ConsoleOutHandle)) {
+    goto Found;
   }
   for (Pass = 0; Pass < 2; Pass++) {
     for (Index = 0; Index < Count; Index++) {
-      if (Handles[Index] == gST->ConsoleOutHandle) {
-        continue;
-      }
-      Edid = NULL;
-      Status = gBS->HandleProtocol (Handles[Index], &gEfiEdidActiveProtocolGuid, (VOID **)&Edid);
-      Active = !EFI_ERROR (Status) && (Edid != NULL) && (Edid->SizeOfEdid >= 128) && (Edid->Edid != NULL);
-      if ((Active == (Pass == 0)) && TryVbeOutput (Handles[Index], Width, Height)) {
-        FreePool (Handles);
-        return EFI_SUCCESS;
+      if ((Handles[Index] != gST->ConsoleOutHandle) &&
+          ((ActiveEdid (Handles[Index]) != NULL) == (Pass == 0)) && TryVbeOutput (Handles[Index])) {
+        goto Found;
       }
     }
   }
   FreePool (Handles);
   return EFI_UNSUPPORTED;
+
+Found:
+  FreePool (Handles);
+  return EFI_SUCCESS;
 }
 
 
@@ -476,25 +550,14 @@ PrintVideoInfo (
   }
 }
 
-/** Compare the physical resolution with the requested VBE view. **/
+/** Compare the requested timing with the current GOP snapshot. **/
 BOOLEAN
 MatchCurrentResolution (
   IN UINTN  Width,
   IN UINTN  Height
   )
 {
-  if ((Width != 0) && (Height != 0)) {
-    if (EFI_ERROR (EnsureDisplayAvailable ())) {
-      PrintDebug (L"No display adapters found, unable to print display information\n");
-    } else if ((mDisplayInfo.HorizontalResolution == Width)
-      && (mDisplayInfo.VerticalResolution == Height)
-      )
-    {
-      return TRUE;
-    }
-  }
-
-  return FALSE;
+  return (mDisplayInfo.HorizontalResolution == Width) && (mDisplayInfo.VerticalResolution == Height);
 }
 
 

@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "UefiSeven.h"
+#include "Int10hHandler.h"
+#define IMAGE_SIZE sizeof(INT10H_HANDLER)
 #include "Display.h"
 #include <Protocol/EdidActive.h>
 #include "Filesystem.h"
@@ -18,6 +20,7 @@ EFI_GUID gEfiConsoleControlProtocolGuid;
 VOID *EFIAPI AllocatePool(UINTN n) { return malloc(n); }
 VOID EFIAPI FreePool(VOID *p) { free(p); }
 VOID *EFIAPI CopyMem(VOID *d, CONST VOID *s, UINTN n) { return memcpy(d, s, n); }
+INTN EFIAPI CompareMem(CONST VOID *a, CONST VOID *b, UINTN n) { return memcmp(a, b, n); }
 VOID *EFIAPI ZeroMem(VOID *d, UINTN n) { return memset(d, 0, n); }
 // No output or firmware services are expected while formatting the tables.
 UINTN EFIAPI AsciiStrLen(CONST CHAR8 *p) { abort(); }
@@ -41,7 +44,12 @@ typedef struct {
 
 static EFI_HANDLE outputs[3];
 static UINTN count;
-static UINT8 edid[128];
+static UINT8 edid[128] = { 0, 255, 255, 255, 255, 255, 255, 0, [18] = 1, [19] = 4 };
+
+static void checksum(void) {
+  edid[127] = 0;
+  for (unsigned i = 0; i < 127; i++) edid[127] -= edid[i];
+}
 
 static EFI_STATUS EFIAPI protocol(EFI_HANDLE handle, EFI_GUID *guid, VOID **out) {
   OUTPUT *display = handle;
@@ -96,36 +104,50 @@ static void setup(OUTPUT *d, UINT32 width, UINT32 height, UINT32 pitch) {
   d->changes = 0;
 }
 
-static void test_layout(UINT32 width, UINT32 height, UINT32 pitch, UINT32 x, UINT32 y,
+static void test_layout(UINT32 width, UINT32 height, UINT32 pitch,
                         EFI_GRAPHICS_PIXEL_FORMAT format, UINT8 red, UINT8 blue) {
   OUTPUT d;
   setup(&d, width, height, pitch);
   d.info[0].PixelFormat = format;
   gST->ConsoleOutHandle = &d;
   // Include the exact startup path that previously overwrote Mode and Info.
-  assert(PrepareVbeDisplay(1024, 768) == EFI_SUCCESS);
-  assert(d.changes == 0);
+  assert(PrepareVbeDisplay() == EFI_SUCCESS);
+  assert(!d.changes && !d.queries);
   assert(d.mode.Info->HorizontalResolution == width && d.mode.Info->VerticalResolution == height);
   assert(d.mode.FrameBufferSize == pitch * height * 4);
   assert(mDisplayInfo.HorizontalResolution == width && mDisplayInfo.VerticalResolution == height);
-  _Alignas(16) UINT8 image[528];
-  EFI_PHYSICAL_ADDRESS end;
+  _Alignas(16) UINT8 image[IMAGE_SIZE + 16];
   memset(image, 0x90, sizeof(image));
-  assert(ShimVesaInformation((UINTN)image, &end) == EFI_SUCCESS);
-  assert(end == (UINTN)image + 512);
+  assert(BuildVbeImage(image, sizeof(image), 0x9d000) == EFI_SUCCESS);
+  VBE_INFO_BASE *info = (VBE_INFO_BASE *)image;
+  UINT32 addresses[] = {info->OemNameAddress, info->ModeListAddress, info->VendorNameAddress,
+                        info->ProductNameAddress, info->ProductRevAddress};
+  for (unsigned i = 0; i < 5; i++) {
+    assert(addresses[i] >> 16 == 0x9d00 && (UINT16)addresses[i] < 256);
+  }
+  assert(!strcmp((char *)image + (UINT16)info->OemNameAddress, "UefiSeven"));
+  assert(!memcmp(image + (UINT16)info->ModeListAddress, "\xf1\x00\xff\xff", 4));
   assert(memcmp(image, "VESA", 4) == 0);
   VBE_MODE_INFO *mode = (VBE_MODE_INFO *)(image + 256);
-  assert(mode->Width == 1024 && mode->Height == 768);
+  assert(mode->Width == width && mode->Height == height);
   assert(mode->BytesPerScanLine == pitch * 4 && mode->BytesPerScanLineLinear == pitch * 4);
   assert(mode->RedMaskPosLinear == red && mode->BlueMaskPosLinear == blue);
-  assert(mode->LfbAddress == 0x80000000 + (y * pitch + x) * 4);
+  assert(!memcmp(&mode->RedMaskSize, &mode->RedMaskSizeLinear, 8));
+  assert(mode->RedMaskSize == 8 && mode->GreenMaskSize == 8 && mode->BlueMaskSize == 8);
+  assert(mode->LfbAddress == 0x80000000);
   for (UINTN i = 0; i < sizeof(mode->Reserved); i++) assert(mode->Reserved[i] == 0);
-  for (UINTN i = 512; i < sizeof(image); i++) assert(image[i] == 0x90);
+  assert(!memcmp(image + 512, INT10H_HANDLER + 512, IMAGE_SIZE - 512));
+  for (UINTN i = IMAGE_SIZE; i < sizeof(image); i++) assert(image[i] == 0x90);
+
+  assert(BuildVbeImage(image, IMAGE_SIZE - 1, 0xc0000) == EFI_INVALID_PARAMETER);
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0001) == EFI_INVALID_PARAMETER);
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0xffff0) == EFI_INVALID_PARAMETER);
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0) == EFI_INVALID_PARAMETER);
 
   // A firmware mode change between preparation and handoff invalidates the snapshot.
   d.mode.FrameBufferBase = 0x100000000ULL;
   memset(image, 0x90, sizeof(image));
-  assert(ShimVesaInformation((UINTN)image, &end) == EFI_UNSUPPORTED);
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0000) == EFI_UNSUPPORTED);
   assert(image[0] == 0x90);
 }
 
@@ -134,29 +156,130 @@ static void test_outputs(void) {
   setup(&console, 1920, 1080, 1920);
   setup(&first, 1024, 768, 1024);
   setup(&active, 1366, 768, 1408);
+  first.mode.FrameBufferBase = first.base[0] = 0x90000000;
+  active.mode.FrameBufferBase = active.base[0] = 0xa0000000;
   active.edid = (EFI_EDID_ACTIVE_PROTOCOL){ sizeof(edid), edid };
   outputs[0] = gST->ConsoleOutHandle = &console;
   outputs[1] = &first;
   outputs[2] = &active;
   count = 3;
-  assert(PrepareVbeDisplay(1024, 768) == EFI_SUCCESS);
+  assert(PrepareVbeDisplay() == EFI_SUCCESS);
   assert(mDisplayInfo.GOP == &console.gop && !first.queries && !active.queries);
 
   console.info[0].PixelFormat = PixelBltOnly;
-  assert(PrepareVbeDisplay(1024, 768) == EFI_SUCCESS);
-  assert(mDisplayInfo.GOP == &active.gop && active.queries && !console.changes);
+  assert(PrepareVbeDisplay() == EFI_SUCCESS);
+  assert(mDisplayInfo.GOP == &active.gop && !active.changes && !console.changes);
   active.mode.FrameBufferBase = active.base[0] = 0x100000000ULL;
-  assert(PrepareVbeDisplay(1024, 768) == EFI_SUCCESS);
+  assert(PrepareVbeDisplay() == EFI_SUCCESS);
   assert(mDisplayInfo.GOP == &first.gop);
   first.mode.SizeOfInfo--;
-  assert(PrepareVbeDisplay(1024, 768) == EFI_UNSUPPORTED);
-  assert(!CanDescribeVbeMode(1024, 768));
+  assert(PrepareVbeDisplay() == EFI_UNSUPPORTED);
+  assert(!CanDescribeVbeMode());
   count = 0;
+}
+
+static void test_console_splitter(void) {
+  OUTPUT console, physical;
+  UINT8 image[IMAGE_SIZE];
+  VBE_MODE_INFO *mode = (VBE_MODE_INFO *)(image + 256);
+  setup(&console, 1280, 800, 1280);
+  setup(&physical, 1280, 800, 1280);
+  outputs[0] = gST->ConsoleOutHandle = &console;
+  outputs[1] = &physical;
+  count = 2;
+  assert(PrepareVbeDisplay() == EFI_SUCCESS && mDisplayInfo.GOP == &physical.gop);
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_SUCCESS);
+  assert(mode->Width == 1280 && mode->Height == 800 && mode->BytesPerScanLine == 5120);
+
+  // The loader reprograms the output, leaving the console's copy unchanged.
+  setup(&physical, 1024, 768, 1024);
+  physical.info[0].PixelFormat = PixelRedGreenBlueReserved8BitPerColor;
+  RefreshVbeMode(NULL, image);
+  assert(mode->Width == 1024 && mode->Height == 768 && mode->BytesPerScanLine == 4096);
+  assert(mode->RedMaskPos == 0 && mode->BlueMaskPos == 16 && console.info[0].HorizontalResolution == 1280);
+  assert(((VBE_INFO_BASE *)image)->VideoMem64K == 48);
+  // Do not fall back to a valid-looking but stale splitter snapshot.
+  physical.info[0].PixelsPerScanLine = 1;
+  assert(PrepareVbeDisplay() == EFI_UNSUPPORTED);
+  count = 0;
+}
+
+static void test_native_edid(void) {
+  OUTPUT d;
+  UINT8 image[IMAGE_SIZE];
+  UINT8 *block = image + IMAGE_SIZE - EDID_BLOCK_SIZE;
+  VBE_MODE_INFO *mode = (VBE_MODE_INFO *)(image + 256);
+  setup(&d, 1280, 720, 1280);
+  gST->ConsoleOutHandle = &d;
+  d.mode.MaxMode = 2;
+  d.info[1] = (EFI_GRAPHICS_OUTPUT_MODE_INFORMATION){
+    .HorizontalResolution = 1920, .VerticalResolution = 1080, .PixelsPerScanLine = 2048
+  };
+  d.base[1] = 0x90000000;
+  d.edid = (EFI_EDID_ACTIVE_PROTOCOL){ sizeof(edid), edid };
+  edid[24] = BIT1;
+  edid[54] = 1;
+  edid[56] = 0x80;
+  edid[58] = 0x70;
+  edid[59] = 0x38;
+  edid[61] = 0x40;
+  edid[126] = 1;
+  checksum();
+  assert(PrepareVbeDisplay() == EFI_SUCCESS && d.changes == 1);
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0000) == EFI_SUCCESS);
+  assert(mode->Width == 1920 && mode->Height == 1080 && mode->BytesPerScanLine == 8192);
+  assert(mode->LfbAddress == 0x90000000 && !memcmp(block, edid, 126));
+  assert(!block[126] && block[127] == (UINT8)(edid[127] + 1) && edid[126] == 1);
+
+  // The boot manager selected a different physical surface before handoff.
+  // The callback cannot query firmware protocols at this point.
+  assert(set_mode(&d.gop, 0) == EFI_SUCCESS);
+  EFI_BOOT_SERVICES *saved = gBS;
+  gBS = NULL;
+  RefreshVbeMode(NULL, image);
+  assert(mode->Width == 1280 && mode->Height == 720 && mode->BytesPerScanLine == 5120);
+  assert(mode->LfbAddress == 0x80000000 && !memcmp(block, edid, 126));
+  d.mode.FrameBufferBase = 0x100000000ULL;
+  RefreshVbeMode(NULL, image);
+  assert(!mode->ModeAttr && !mode->LfbAddress && !((VBE_INFO_BASE *)image)->ModeListAddress);
+  assert(set_mode(&d.gop, 0) == EFI_SUCCESS);
+  gBS = saved;
+
+  // Invalid or unavailable EDID must not reuse a block or force a mode.
+  edid[127]++;
+  for (int i = 0; i < 4; i++) {
+    if (i == 1) { edid[0] = 1; checksum(); }
+    if (i == 2) { edid[0] = 0; checksum(); d.edid.SizeOfEdid = 127; }
+    if (i == 3) d.edid.Edid = NULL;
+    assert(PrepareVbeDisplay() == EFI_SUCCESS && d.mode.Mode == 0);
+    assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_SUCCESS);
+    assert(mode->Width == 1280 && mode->Height == 720 && mode->LfbAddress == 0x80000000);
+    assert(!memcmp(block, (UINT8[128]){0}, 128));
+  }
+
+  d.edid = (EFI_EDID_ACTIVE_PROTOCOL){ sizeof(edid), edid };
+  d.failure = EFI_DEVICE_ERROR;
+  assert(PrepareVbeDisplay() == EFI_SUCCESS && d.mode.Mode == 0);
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_SUCCESS);
+  assert(mode->Width == 1280 && mode->Height == 720);
+  d.failure = EFI_SUCCESS;
+  // A preferred mode can have an unrepresentable address after SetMode.
+  d.info[2] = d.info[0];
+  d.base[2] = d.base[0];
+  d.mode.MaxMode = 3;
+  assert(set_mode(&d.gop, 2) == EFI_SUCCESS);
+  d.base[1] = 0x100000000ULL;
+  assert(PrepareVbeDisplay() == EFI_SUCCESS && d.mode.Mode == 2);
+  d.base[1] = 0x90000000;
+  assert(set_mode(&d.gop, 0) == EFI_SUCCESS);
+  edid[71] = BIT7; // interlaced
+  checksum();
+  assert(PrepareVbeDisplay() == EFI_SUCCESS && d.mode.Mode == 0);
 }
 
 static void test_switch(void) {
   OUTPUT d;
-  setup(&d, 800, 600, 800);
+  setup(&d, 800, 600, 0);
   gST->ConsoleOutHandle = &d;
   d.mode.MaxMode = 3;
   d.info[1] = d.info[2] = (EFI_GRAPHICS_OUTPUT_MODE_INFORMATION){
@@ -164,19 +287,19 @@ static void test_switch(void) {
   };
   d.base[1] = 0x100000000ULL; // Valid QueryMode, invalid actual framebuffer.
   d.base[2] = 0x90000000;
-  assert(PrepareVbeDisplay(1024, 768) == EFI_SUCCESS);
+  assert(PrepareVbeDisplay() == EFI_SUCCESS);
   assert(d.changes == 2 && d.mode.Mode == 2 && mDisplayInfo.FrameBufferBase == d.base[2]);
   d.info[2].PixelsPerScanLine = 0;
   d.info[0].HorizontalResolution = d.info[0].PixelsPerScanLine = 1280;
   d.info[0].VerticalResolution = 1024;
-  assert(PrepareVbeDisplay(1024, 768) == EFI_SUCCESS);
+  assert(PrepareVbeDisplay() == EFI_SUCCESS);
   assert(d.mode.Mode == 0 && mDisplayInfo.HorizontalResolution == 1280);
   d.failure = EFI_DEVICE_ERROR;
-  assert(PrepareVbeDisplay(1024, 768) == EFI_SUCCESS);
+  assert(PrepareVbeDisplay() == EFI_SUCCESS);
   assert(d.mode.Mode == 0 && mDisplayInfo.HorizontalResolution == 1280);
   d.mode.Info = NULL;
-  assert(PrepareVbeDisplay(1024, 768) == EFI_NOT_FOUND);
-  assert(!CanDescribeVbeMode(1024, 768));
+  assert(PrepareVbeDisplay() == EFI_NOT_FOUND);
+  assert(!CanDescribeVbeMode());
 }
 
 int main(void) {
@@ -184,10 +307,14 @@ int main(void) {
   EFI_BOOT_SERVICES services = { .HandleProtocol = protocol, .LocateHandleBuffer = locate };
   gST = &system;
   gBS = &services;
-  test_layout(1920, 1080, 2048, 448, 156, PixelRedGreenBlueReserved8BitPerColor, 0, 16);
-  test_layout(1366, 768, 1408, 171, 0, PixelBlueGreenRedReserved8BitPerColor, 16, 0);
-  test_layout(1024, 768, 1088, 0, 0, PixelBlueGreenRedReserved8BitPerColor, 16, 0);
+  test_layout(1024, 600, 1024, PixelBlueGreenRedReserved8BitPerColor, 16, 0);
+  test_layout(1920, 1080, 2048, PixelRedGreenBlueReserved8BitPerColor, 0, 16);
+  test_layout(1366, 768, 1408, PixelBlueGreenRedReserved8BitPerColor, 16, 0);
+  test_layout(1024, 768, 1088, PixelBlueGreenRedReserved8BitPerColor, 16, 0);
+  checksum();
   test_outputs();
+  test_console_splitter();
+  test_native_edid();
   test_switch();
   puts("Passed GOP selection, VBE fallback, layout, stride, color and handler boundary checks.");
   return 0;
