@@ -484,6 +484,7 @@ PrintFuncNameMessage (
   UINTN     BufferSize;
   CHAR8     *AsciiBuffer;
   UINTN     AsciiBufferSize;
+  EFI_STATUS Status;
 
   if ((FuncName == NULL) || (FormatString == NULL) || !(IsError || mVerboseMode || mLogToFile)) {
     return;
@@ -501,7 +502,7 @@ PrintFuncNameMessage (
   UnicodeVSPrint (Buffer, BufferSize, FormatString, Marker);
   VA_END (Marker);
 
-  if (IsError || mVerboseMode) {
+  if ((IsError || mVerboseMode) && (gST != NULL) && (gST->ConOut != NULL)) {
     //
     // Switch to text mode if needed.
     //
@@ -513,9 +514,7 @@ PrintFuncNameMessage (
     gST->ConOut->SetAttribute (gST->ConOut, EFI_DARKGRAY);
     AsciiPrint ("%.10a ", FuncName);
     gST->ConOut->SetAttribute (gST->ConOut, IsError ? EFI_YELLOW : EFI_LIGHTGRAY);
-    if ((gST != NULL) && (gST->ConOut != NULL)) {
-      gST->ConOut->OutputString (gST->ConOut, Buffer);
-    }
+    gST->ConOut->OutputString (gST->ConOut, Buffer);
 
     //
     // Cleanup.
@@ -523,17 +522,21 @@ PrintFuncNameMessage (
     gST->ConOut->SetAttribute (gST->ConOut, EFI_LIGHTGRAY);
   }
 
-  if (mLogToFile) {
-    if (mLogFileHandle != NULL) {
-      AsciiBufferSize = AsciiStrLen (FuncName) + 2 + StrLen (Buffer) + 1;
-      AsciiBuffer = AllocatePool (AsciiBufferSize);
-      if (AsciiBuffer != NULL) {
-        AsciiSPrint (AsciiBuffer, AsciiBufferSize, "%a: %s", FuncName, Buffer);
-        AsciiBufferSize = AsciiStrLen (AsciiBuffer);
-        mLogFileHandle->SetPosition (mLogFileHandle, (UINT64)-1);
-        mLogFileHandle->Write (mLogFileHandle, &AsciiBufferSize, AsciiBuffer);
-        mLogFileHandle->Flush (mLogFileHandle);
-        FreePool (AsciiBuffer);
+  if (mLogToFile && (mLogFileHandle != NULL)) {
+    AsciiBufferSize = AsciiStrLen (FuncName) + 2 + StrLen (Buffer) + 1;
+    AsciiBuffer = AllocatePool (AsciiBufferSize);
+    if (AsciiBuffer != NULL) {
+      AsciiSPrint (AsciiBuffer, AsciiBufferSize, "%a: %s", FuncName, Buffer);
+      Status = WriteLogEntry (mLogFileHandle, AsciiBuffer);
+      FreePool (AsciiBuffer);
+    } else {
+      Status = EFI_OUT_OF_RESOURCES;
+    }
+    if (EFI_ERROR (Status)) {
+      // Disable logging before reporting the problem to avoid recursion.
+      mLogToFile = FALSE;
+      if ((gST != NULL) && (gST->ConOut != NULL)) {
+        Print (L"UefiSeven.log write failed (%r). Logging disabled.\n", Status);
       }
     }
   }
@@ -612,6 +615,7 @@ ReadConfig (
 
   Context = OpenIniFile (FileContents, FileBytes);
   if (Context == NULL) {
+    FreePool (FileContents);
     return FALSE;
   }
 
@@ -679,7 +683,6 @@ UefiMain (
   CHAR16                  *SkipFilePath = NULL;
   CHAR16                  *FFVFilePath = NULL;
   EFI_FILE_IO_INTERFACE   *Volume;
-  EFI_FILE_INFO           *FileInfo;
 
   //
   // Try freeing IVT memory area in case it has already been allocated.
@@ -703,27 +706,28 @@ UefiMain (
   Status = gBS->HandleProtocol (mUefiSevenImage, &gEfiLoadedImageProtocolGuid, (VOID **)&mUefiSevenImageInfo);
   if (EFI_ERROR (Status)) {
     PrintError (L"Unable to locate EFI_LOADED_IMAGE_PROTOCOL, aborting\n");
-    goto Exit;
+    goto Cleanup;
   }
 
   // Open volume where UefiSeven resides.
   Status = gBS->HandleProtocol (mUefiSevenImageInfo->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Volume);
   if (EFI_ERROR (Status)) {
     PrintError (L"Unable to find simple file system protocol (error: %r)\n", Status);
-    goto Exit;
+    goto Cleanup;
   } else {
     PrintDebug (L"Found simple file system protocol\n");
   }
   Status = Volume->OpenVolume (Volume, &mVolumeRoot);
   if (EFI_ERROR (Status)) {
     PrintError (L"Unable to open volume (error: %r)\n", Status);
-    goto Exit;
+    goto Cleanup;
   }
 
-  mEfiFilePath = PathCleanUpDirectories (ConvertDevicePathToText (mUefiSevenImageInfo->FilePath, FALSE, FALSE));
-  if (mEfiFilePath == NULL) {
+  mEfiFilePath = ConvertDevicePathToText (mUefiSevenImageInfo->FilePath, FALSE, FALSE);
+  if ((mEfiFilePath == NULL) || (PathCleanUpDirectories (mEfiFilePath) == NULL)) {
+    Status = EFI_NOT_FOUND;
     PrintError (L"Unable to locate self-path, aborting\n");
-    goto Exit;
+    goto Cleanup;
   }
 
   //
@@ -762,25 +766,13 @@ UefiMain (
     mLogToFile = FALSE;
     Status = GetFilenameInSameDirectory (mEfiFilePath, L"UefiSeven.log", (VOID **)&LogFilePath);
     if (!EFI_ERROR (Status)) {
-	  PrintDebug (L"Clearing previous log file\n");
-      FileDelete (mVolumeRoot, LogFilePath);
-
-      Status = mVolumeRoot->Open (
-                              mVolumeRoot,
-                              &mLogFileHandle,
-                              LogFilePath,
-                              EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
-                              0);
-      if (!EFI_ERROR (Status)) {
-        FileInfo = GetFileInfo (mLogFileHandle);
-        if (FileInfo != NULL) {
-          // Re-enable mLogToFile if its not directory.
-          if ((FileInfo->Attribute & EFI_FILE_DIRECTORY) == 0) {
-            mLogToFile = TRUE;
-          }
-        }
-      }
+      Status = OpenLogFile (mVolumeRoot, LogFilePath, &mLogFileHandle);
       FreePool (LogFilePath);
+    }
+    if (EFI_ERROR (Status)) {
+      PrintError (L"Cannot open UefiSeven.log next to the EFI loader (%r)\n", Status);
+    } else {
+      mLogToFile = TRUE;
     }
   }
 
@@ -926,20 +918,13 @@ UefiMain (
   Exit:
 
   //
-  // Check if we can chainload the Windows Boot Manager.
+  // Let LoadImage report the actual error. Opening the path separately
+  // gives a misleading "missing" message for permission or media failures.
   //
-  if (mEfiFilePath != NULL) {
-    Status = ChangeExtension (mEfiFilePath, L"original.efi", (VOID **)&LaunchPath);
-  } else {
-    Status = EFI_NOT_FOUND;
-  }
-  if (!EFI_ERROR (Status) && FileExists (mVolumeRoot, LaunchPath)) {
-    PrintDebug (L"Found Windows Boot Manager at '%s'\n", LaunchPath);
-  } else {
-    PrintError (L"Could not find Windows Boot Manager at '%s'\n", LaunchPath);
-    //PrintError (L"Rename the original bootx64.efi from efi\\boot\\ to bootx64.original.efi\n");
-    PrintError (L"Press Enter to continue.\n");
-    WaitForEnter (FALSE);
+  Status = ChangeExtension (mEfiFilePath, L"original.efi", (VOID **)&LaunchPath);
+  if (EFI_ERROR (Status)) {
+    PrintError (L"Cannot determine the original boot manager path (%r)\n", Status);
+    goto Cleanup;
   }
 
   //
@@ -958,24 +943,21 @@ UefiMain (
     // waiting will be done by the Lauch method.
   }
 
-  if (LaunchPath != NULL) {
-    Launch (LaunchPath, mVerboseMode ? &WaitForEnterAndStall : NULL);
-    FreePool (LaunchPath);
-  }
+  Status = Launch (LaunchPath, mVerboseMode ? &WaitForEnterAndStall : NULL);
+  FreePool (LaunchPath);
 
+  Cleanup:
   if (mEfiFilePath != NULL) {
     FreePool (mEfiFilePath);
   }
 
-  if (mLogToFile) {
-    if (mLogFileHandle != NULL) {
-      mLogFileHandle->Close (mLogFileHandle);
-    }
+  if (mLogFileHandle != NULL) {
+    mLogFileHandle->Close (mLogFileHandle);
   }
 
   if (mVolumeRoot != NULL) {
     mVolumeRoot->Close (mVolumeRoot);
   }
 
-  return EFI_SUCCESS;
+  return Status;
 }

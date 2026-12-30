@@ -90,6 +90,19 @@ Launch (
   IN  VOID    (*WaitForEnterCallback) (BOOLEAN)
   );
 
+EFI_STATUS
+OpenLogFile (
+  IN  EFI_FILE_HANDLE   VolumeRoot,
+  IN  CHAR16            *FilePath,
+  OUT EFI_FILE_HANDLE   *Log
+  );
+
+EFI_STATUS
+WriteLogEntry (
+  IN EFI_FILE_HANDLE  Log,
+  IN CHAR8            *Message
+  );
+
 BOOLEAN
 FileDelete (
   IN  EFI_FILE_HANDLE   VolumeRoot,
