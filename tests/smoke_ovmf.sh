@@ -27,5 +27,11 @@ if ! mcopy -i "$disk" ::/EFI/BOOT/UefiSeven.log "$tmp/log"; then
     exit 1
 fi
 cat "$tmp/log"
-grep -Fq 'Pre-boot Int10h sanity check success' "$tmp/log"
+# OVMF's QemuVideoDxe provides an INT 10h handler for the emulated VGA.
+# Require positive detection and ensure no replacement was attempted.
+grep -Fq 'Preserving existing Int10h handler' "$tmp/log"
+if grep -Eq 'CanWriteAtAddress:|Int10h IVT entry modified|EnsureMemoryLock:' "$tmp/log"; then
+    echo 'Attempted to replace a firmware-owned handler' >&2
+    exit 1
+fi
 grep -Eiq "Unable to load '.*bootx64[.]original[.]efi'.*Not Found" "$tmp/log"

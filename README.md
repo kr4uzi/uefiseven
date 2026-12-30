@@ -61,10 +61,12 @@ loader. Building the shim for IA32 cannot boot an X64 Windows loader on
 
 - `python3 tests/test_int10h.py -v` requires NASM and Python Unicorn 2.1.4.
   It runs the assembled handler, including failure paths, in 16-bit emulation.
-- `bash tests/test_efi.sh ../edk2` exercises the production file and loader
-  code with stubbed EFI services and GCC sanitizers on x86-64 Linux.
+- `bash tests/test_efi.sh ../edk2` checks the production file, loader and display
+  code with mock EFI services and sanitizers on x86-64 Linux. It also checks
+  the VBE table layout and its boundary with the interrupt handler.
 - `bash tests/smoke_ovmf.sh ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi`
-  boots a disposable FAT disk under QEMU and verifies the missing-loader log.
+  boots a disposable FAT disk under QEMU, checks that the firmware video
+  handler is preserved and verifies the missing-loader log.
   Ubuntu packages are `mtools`, `ovmf` and `qemu-system-x86`.
 
 The tests use no Windows images. Real Windows startup and Secure Boot trust

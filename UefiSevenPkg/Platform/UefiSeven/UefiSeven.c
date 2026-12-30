@@ -687,7 +687,7 @@ UefiMain (
   EFI_PHYSICAL_ADDRESS    IvtAddress;
   EFI_STATUS              Status;
   EFI_STATUS              IvtAllocationStatus;
-  EFI_STATUS              IvtFreeStatus;
+  BOOLEAN                 InstalledHandler = FALSE;
   EFI_INPUT_KEY           Key;
   CHAR16                  *LaunchPath = NULL;
   CHAR16                  *LogFilePath = NULL;
@@ -697,19 +697,11 @@ UefiMain (
   EFI_FILE_IO_INTERFACE   *Volume;
 
   //
-  // Try freeing IVT memory area in case it has already been allocated.
-  //
-  IvtFreeStatus = gBS->FreePages (IVT_ADDRESS, 1);
-
-  //
-  // Claim real mode IVT memory area before any allocation can
-  // grab it. This can be done as the IDT has already been
-  // initialized so we can overwrite the IVT.
+  // Firmware may already own page zero and use it for its INT 10h vector.
+  // Freeing that allocation can erase the very handler we want to detect.
   //
   IvtAddress = IVT_ADDRESS;
   IvtAllocationStatus = gBS->AllocatePages (AllocateAddress, EfiBootServicesCode, 1, &IvtAddress);
-
-  PrintDebug (L"Force free IVT area result: %r\n", IvtFreeStatus);
 
   //
   // Initialization.
@@ -840,16 +832,16 @@ UefiMain (
   }
 
   //
-  // If an Int10h handler exists there either is a real
-  // VGA ROM in operation or we installed the shim before.
+  // Only install a handler if we own the IVT page. In particular, a
+  // forced replacement must never release a firmware-owned allocation.
   //
-  if (!mForceFakeVesa) {
-    if (IsInt10hHandlerDefined ()) {
-      PrintDebug (L"Int10h already has a handler, no further action required\n");
-      goto Exit;
-    }
-  } else {
-    PrintDebug (L"Overwriting int10h handler with fakevesa...\n");
+  if ((!mForceFakeVesa || EFI_ERROR (IvtAllocationStatus)) && IsInt10hHandlerDefined ()) {
+    PrintDebug (L"Preserving existing Int10h handler\n");
+    goto Exit;
+  }
+  if (EFI_ERROR (IvtAllocationStatus)) {
+    PrintError (L"Cannot claim IVT page (%r). Leaving video memory unchanged.\n", IvtAllocationStatus);
+    goto Exit;
   }
 
   //
@@ -909,26 +901,11 @@ UefiMain (
   // Try to point the Int10h vector at shim entry point.
   //
   IvtInt10hHandlerEntry = (IVT_ENTRY *)(UINTN)IVT_ADDRESS + 0x10;
-  if (!EFI_ERROR (IvtAllocationStatus)) {
-    IvtInt10hHandlerEntry->Segment = NewInt10hHandlerEntry.Segment;
-    IvtInt10hHandlerEntry->Offset = NewInt10hHandlerEntry.Offset;
-    PrintDebug (L"Int10h IVT entry modified to point at %04x:%04x\n",
-      IvtInt10hHandlerEntry->Segment, IvtInt10hHandlerEntry->Offset);
-  } else if (IvtInt10hHandlerEntry->Segment == NewInt10hHandlerEntry.Segment
-    && IvtInt10hHandlerEntry->Offset == NewInt10hHandlerEntry.Offset) {
-    PrintDebug (L"Int10h IVT entry could not be modified but already pointing at %04x:%04x\n",
-      IvtInt10hHandlerEntry->Segment, IvtInt10hHandlerEntry->Offset);
-  } else {
-    PrintError (L"Unable to claim IVT area at %04Lx (error: %r)\n", IVT_ADDRESS, IvtAllocationStatus);
-    PrintError (L"Int10h IVT entry could not be modified and currently poiting\n");
-    PrintError (L"at a wrong memory area (%04x:%04x instead of %04x:%04x).\n",
-      IvtInt10hHandlerEntry->Segment, IvtInt10hHandlerEntry->Offset,
-      NewInt10hHandlerEntry.Segment, NewInt10hHandlerEntry.Offset);
-    PrintError (L"Press Enter to try to continue.\n");
-    if (!mSkipErrors) {
-      WaitForEnter (FALSE);
-    }
-  }
+  IvtInt10hHandlerEntry->Segment = NewInt10hHandlerEntry.Segment;
+  IvtInt10hHandlerEntry->Offset = NewInt10hHandlerEntry.Offset;
+  InstalledHandler = TRUE;
+  PrintDebug (L"Int10h IVT entry modified to point at %04x:%04x\n",
+    IvtInt10hHandlerEntry->Segment, IvtInt10hHandlerEntry->Offset);
 
   //
   // Double check if the handler has been installed properly
@@ -975,6 +952,9 @@ UefiMain (
   FreePool (LaunchPath);
 
   Cleanup:
+  if (!EFI_ERROR (IvtAllocationStatus) && !InstalledHandler) {
+    gBS->FreePages (IvtAddress, 1);
+  }
   if (mEfiFilePath != NULL) {
     FreePool (mEfiFilePath);
   }
