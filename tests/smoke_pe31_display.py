@@ -107,7 +107,9 @@ def exercise(vm, work, no_vga):
     expect("wpeinit returned")
     for k in (*"notepad", "ret"):
         press(k)
-    expect("notepad", "file edit format")
+    # Active title bars use a blue gradient that can hide the title from
+    # OCR. Check the menu now, then read the inactive title behind Find.
+    expect("file edit format", "view help")
     for k in "efi only":
         press("spc" if k == " " else k)
     press("ctrl", "f")
