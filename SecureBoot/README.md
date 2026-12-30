@@ -185,7 +185,7 @@ separate checks.
 The [WinPE 3.1 MOK test](../tests/pe31_mok/README.md) installs WinPE on
 NTFS with a FAT32 EFI System Partition. It runs the PowerShell 2.0 installer,
 approves the new MOK in the VM and checks that OVMF boots through shim on
-restart and cold start. It downloads the English x64 WES7 SP1 IBW evaluation
-from Microsoft unless you supply a local DVD directory. The winpe31
-workflow option continues to test the boot image
-with preconfigured trust.
+restart and cold start. The launcher adds PowerShell to boot.wim using
+21.94 MiB of verified ranges from Microsoft Hyper-V Server 2008 R2 SP1.
+The winpe31 workflow option continues to test the basic boot image with
+preconfigured trust.

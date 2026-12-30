@@ -33,7 +33,7 @@ DELTAS = (
 )
 
 
-def fetch(cache, name, url, size, digest, offset=None):
+def fetch(cache, name, url, size, digest, offset=None, iso_size=None):
     path = cache / name
     if path.is_file() and path.stat().st_size == size:
         with path.open("rb") as f:
@@ -44,6 +44,7 @@ def fetch(cache, name, url, size, digest, offset=None):
     if offset is not None:
         span = f"{offset}-{offset + size - 1}"
         request.add_header("Range", f"bytes={span}")
+        request.add_header("Accept-Encoding", "identity")
     print(f"Downloading {name} from Microsoft", flush=True)
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         part = Path(tmp) / name
@@ -52,9 +53,9 @@ def fetch(cache, name, url, size, digest, offset=None):
         for attempt in range(3):
             try:
                 with urllib.request.urlopen(request, timeout=120) as response, part.open("wb") as f:
-                    if offset is not None and (response.status != 206 or
-                                              response.headers.get("Content-Range") != f"bytes {span}/{ISO_SIZE}"):
-                        raise ValueError(f"{name}: expected AIK byte range {span}")
+                    if offset is not None and (response.status != 206 or response.geturl() != url or
+                                              response.headers.get("Content-Range") != f"bytes {span}/{iso_size}"):
+                        raise ValueError(f"{name}: expected ISO byte range {span}")
                     if offset is None and response.status != 200:
                         raise ValueError(f"{name}: expected the complete file")
                     while block := response.read(1024 * 1024):
@@ -91,12 +92,12 @@ def boot_manager(cache, work):
     return source
 
 
-def stage(cache, work, shim):
+def stage(cache, work, shim, powershell):
     root = work / "media"
     for name, (offset, size, digest) in AIK.items():
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(fetch(cache, target.name, ISO, size, digest, offset), target)
+        shutil.copyfile(fetch(cache, target.name, ISO, size, digest, offset, ISO_SIZE), target)
 
     loader = boot_manager(cache, work)
     boot = root / "efi/boot"
@@ -108,15 +109,22 @@ def stage(cache, work, shim):
 
     # Update a private copy only. Keep WinPE's stock display drivers and kernel.
     # WinPE 3.1 may leave the emulated UART unbound even after wpeinit.
-    (work / "startnet.cmd").write_bytes(
-        b"@echo off\r\nwpeinit\r\nset PE_RC=%errorlevel%\r\n"
-        b"drvload %SystemRoot%\\inf\\msports.inf >nul\r\n"
-        b">COM1 echo UEFISEVEN_WPEINIT_%PE_RC%\r\n"
-        b"echo WinPE 3.1 - wpeinit returned %PE_RC%\r\n")
+    commands = ["add startnet.cmd /Windows/System32/startnet.cmd",
+                f"add {loader.name} /Windows/Boot/EFI/bootmgfw.efi"]
+    start = ["@echo off", "wpeinit", "set PE_RC=%errorlevel%",
+             r"drvload %SystemRoot%\inf\msports.inf >nul"]
+    if powershell:
+        from pe31_mok import runtime
+        runtime.build(work / "ps2", cache / "ps2", fetch)
+        commands.append("add ps2 /")
+        start += [r"call X:\ps2.cmd || exit /b 1",
+                  'powershell.exe -NoProfile -NonInteractive -Command '
+                  '"if ($PSVersionTable.PSVersion.Major -ne 2) { exit 1 }" || exit /b 1',
+                  ">COM1 echo UEFISEVEN_PS2_OK"]
+    start += [">COM1 echo UEFISEVEN_WPEINIT_%PE_RC%", "echo WinPE 3.1 - wpeinit returned %PE_RC%"]
+    (work / "startnet.cmd").write_text("\n".join(start) + "\n", encoding="ascii", newline="\r\n")
     subprocess.run(["wimlib-imagex", "update", "media/sources/boot.wim", "1"], cwd=work,
-                   input=f"add startnet.cmd /Windows/System32/startnet.cmd\n"
-                         f"add {loader.name} /Windows/Boot/EFI/bootmgfw.efi\n",
-                   text=True, check=True)
+                   input="\n".join(commands) + "\n", text=True, check=True)
     return root
 
 
@@ -141,6 +149,8 @@ def main():
     parser.add_argument("uefiseven", type=Path, help="X64 UefiSeven.efi")
     parser.add_argument("output", type=Path, help="new raw disk image")
     parser.add_argument("--cache", type=Path, default=Path.home() / ".cache/uefiseven/pe31")
+    parser.add_argument("--powershell", action="store_true",
+                        help="include x64 PowerShell 2.0 and the CLR for the local MOK test")
     args = parser.parse_args()
     if not args.uefiseven.is_file() or args.output.exists():
         parser.error("supply an existing X64 EFI application and a new output path")
@@ -159,7 +169,7 @@ def main():
             parser.error("expected a PE32+ X64 EFI application")
     with tempfile.TemporaryDirectory(dir=args.output.resolve().parent) as tmp:
         work = Path(tmp)
-        root = stage(args.cache, work, args.uefiseven)
+        root = stage(args.cache, work, args.uefiseven, args.powershell)
         disk = work / "pe31.img"
         write_disk(root, disk)
         # Publish only a completed disk, without replacing an existing file.

@@ -1,0 +1,293 @@
+[
+  {"offset": 621060726, "size": 31206, "sha256": "832d7c81aa800d5d0000776bfc3d91bfb400e864ca1be14d3f05855c4b5a3463", "files": [
+    {"size": 31206, "unpacked": 59342, "sha256": "157105a9940b35dc8f1800e0a14765b91513cd5906508fc7ec53a2b8d5038ee9", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/normidna.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/normidna.nlp"]}
+  ]},
+  {"offset": 644868775, "size": 3444, "sha256": "55c1f99b160638d59000996840cca072dab77c5008d573e45ce1aed6487ad43e", "files": [
+    {"size": 3444, "unpacked": 10240, "sha256": "c0b22b8c402eeeaf68f5380bc265c15418934d2f702f0a43674ec93853e26040", "paths": ["Windows/System32/shfolder.dll"]}
+  ]},
+  {"offset": 1050891893, "size": 27162, "sha256": "8ed29fad29e5f40c536f22c442bf9622fb9001d7cb1c83653411c3ec79da3416", "files": [
+    {"size": 27162, "unpacked": 80896, "sha256": "fb82dab4e6445d5b8fffcaefe8ae90a46739404e34d250fca01b6a6e9c4b1143", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/CustomMarshalers.dll", "Windows/assembly/GAC_64/CustomMarshalers/2.0.0.0__b03f5f7f11d50a3a/CustomMarshalers.dll"]}
+  ]},
+  {"offset": 1051195173, "size": 25582, "sha256": "856b66a7ec31044937fcfdf7f6fcadceb2bcbc3e731ddadf1c6fd170fb8a5f55", "files": [
+    {"size": 25582, "unpacked": 89600, "sha256": "629db1e6ae2fc0491781fbf430ad5e15d6047cb6a5e01c346cf79b6c7c0b3bdd", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/ISymWrapper.dll", "Windows/assembly/GAC_64/ISymWrapper/2.0.0.0__b03f5f7f11d50a3a/ISymWrapper.dll"]}
+  ]},
+  {"offset": 1060824876, "size": 240782, "sha256": "bf66806390d8ad68f73b673c7510a850481691e846fe55eb1f4925517ec20213", "files": [
+    {"size": 1308, "unpacked": 4608, "sha256": "17d235494bbe4ea840b5227b24af17d6a6d34a458f427f8227b3f53d79683ecd", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/pwrshmsg.dll.mui"]},
+    {"size": 3692, "unpacked": 17920, "sha256": "54573713758b342184f1f4cd8a2e9b08bac4db17a850962940c32c1afafc0d18", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/PSEvents.dll.mui"]},
+    {"size": 2170, "unpacked": 6552, "sha256": "5dd570caa907247bac82b722b453619adc88063c238b294154939481c134b140", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_aliases.help.txt"]},
+    {"size": 3862, "unpacked": 13900, "sha256": "d42c3639dc7e4816800b1221e74f682bc3e6c8f34d00cc4765b3adebc173bbba", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Arithmetic_Operators.help.txt"]},
+    {"size": 2886, "unpacked": 8667, "sha256": "0c058df25203e39d339f127c0ae8235ee3e2e77f33b57f894e8e5a4ae6243ec8", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_arrays.help.txt"]},
+    {"size": 5524, "unpacked": 22761, "sha256": "4da2f663032a15d4ecb7a6fcb6df8d5c07d097ed8d3fa9ec054d676584c4b411", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Assignment_Operators.help.txt"]},
+    {"size": 3986, "unpacked": 14019, "sha256": "f6f0ce7433667264eb7483b8c5ef62bec39cc4f3e7d24378471af28cd458fed7", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Automatic_Variables.help.txt"]},
+    {"size": 2138, "unpacked": 6696, "sha256": "13231768182599ec2c15b281f5e313e36428327479da7f05ff8a92c5479214f2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Break.help.txt"]},
+    {"size": 2774, "unpacked": 8943, "sha256": "a79d0811c03feb6129802426f53799cba1a93c4bd204ce33e55bc180d3f0f132", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_command_precedence.help.txt"]},
+    {"size": 1784, "unpacked": 5338, "sha256": "7d7ee4469ae76392317dc7e16e716b5767bd7eefcdc39f60c51ed1da2e99ae2b", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Command_Syntax.help.txt"]},
+    {"size": 5464, "unpacked": 23427, "sha256": "a653702f520d12525099f8c7ff70a92d812c3dd3965d2d4953c2fa6840916ecd", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Comment_Based_Help.help.txt"]},
+    {"size": 2932, "unpacked": 12522, "sha256": "5aa4d407219915fb2f87fac21e309e9933cc98b6394a3b3d4873f5c139c48da1", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_CommonParameters.help.txt"]},
+    {"size": 2968, "unpacked": 11993, "sha256": "613eba45d12113b49d942ff9cfc939f0f5c8cabb819b5b3bd47b7a4f9e719d48", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Comparison_Operators.help.txt"]},
+    {"size": 604, "unpacked": 1185, "sha256": "dae6b448ee1a5696ad66f43a053dba37f6c20f0fe1008ce35f4fdf440b0f4100", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Continue.help.txt"]},
+    {"size": 724, "unpacked": 1904, "sha256": "a7743fc735a6887cb51a51fb26e57fd0ed858cbae9844242b49a6c80d7afa45c", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Core_Commands.help.txt"]},
+    {"size": 2038, "unpacked": 5747, "sha256": "cbb6bde551361f88226276c8135102ba712dd50225a90cf0bf57cee0dbf9a758", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_data_sections.help.txt"]},
+    {"size": 5618, "unpacked": 21518, "sha256": "be9f4b6ba21efb0f13cb47a0f90fe8c23b36ae56c433ecb460f354144ab18b84", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_debuggers.help.txt"]},
+    {"size": 912, "unpacked": 2403, "sha256": "18eff25c341bd276707758467b5a2279b1f1fe43703786505803434586c8d134", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_do.help.txt"]},
+    {"size": 2684, "unpacked": 9448, "sha256": "447081fbed7cc935ef69613592032f75da4d002c9948e16c4f9f628e4c880ee4", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_environment_variables.help.txt"]},
+    {"size": 1042, "unpacked": 2704, "sha256": "19bd5c33a0c354716df01a651195c552696b4b62ec745661789fc36644e5e15d", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_escape_characters.help.txt"]},
+    {"size": 1744, "unpacked": 5637, "sha256": "c5999028e774c6535b17ada9893d684278810dfd8da82d60e3b812d22be09256", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_eventlogs.help.txt"]},
+    {"size": 3532, "unpacked": 13252, "sha256": "a261adbb9aae03c76d0678dda45997ea0d97b24b04ba3f17f9f56963903aa7b2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_execution_policies.help.txt"]},
+    {"size": 1712, "unpacked": 5305, "sha256": "7366e7ca7cb79bb18c18a8f408840cfc0a84ce9ed915001376a0e6f716edfeb9", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_For.help.txt"]},
+    {"size": 2832, "unpacked": 10053, "sha256": "ba65881c4b99034c7319c40e4145dd22872e8acc6b6f886eb95de4b252324caf", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Foreach.help.txt"]},
+    {"size": 4216, "unpacked": 17969, "sha256": "52a7f15822fefa602bd7b125de0ea03becaa4e5c8bdd0346f849c688667abca1", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_format.ps1xml.help.txt"]},
+    {"size": 4204, "unpacked": 15626, "sha256": "5bf2e0c2b3d8f44385dab3edddcf39527f3cadf162358919362fa41abe147865", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_functions.help.txt"]},
+    {"size": 1344, "unpacked": 3437, "sha256": "5306ebfdf7918c8bd9100a1e840662d33b0109f8e0ef852d23c3c17467e7f88d", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_functions_advanced.help.txt"]},
+    {"size": 2588, "unpacked": 9333, "sha256": "d6f7acf2d9741613094c09f956cbb2f82bd89318223095829faab40d4d476eec", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_functions_advanced_methods.help.txt"]},
+    {"size": 3574, "unpacked": 16140, "sha256": "7380ce7bb8e9b3e87ba91b25cca7d47aed75846bf62faae4efffdf6e816fdae6", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_functions_advanced_parameters.help.txt"]},
+    {"size": 1212, "unpacked": 3006, "sha256": "f6a22568067c8eface6e0597c43374af3506ba73173a6e3daf2ba495dbc950de", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_functions_cmdletbindingattribute.help.txt"]},
+    {"size": 1836, "unpacked": 6365, "sha256": "402b062fb414c3389b6fc02b7c052efed071ee90df609613d00c7d3cd37d86ba", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_hash_tables.help.txt"]},
+    {"size": 1140, "unpacked": 3162, "sha256": "5075e80ec46ab03b51a041de1ef88bced94aff35791c4810cdded71661863ca3", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_History.help.txt"]},
+    {"size": 1046, "unpacked": 3234, "sha256": "3ad7fd0279f054e1992415f47e6e16b147485ab82bad6038f05aff5f2c5605b9", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_If.help.txt"]},
+    {"size": 3386, "unpacked": 12479, "sha256": "772d3fe1423995399601cc11f89b2e4d9609baaeb83120c3fb294566f16d079c", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_jobs.help.txt"]},
+    {"size": 2754, "unpacked": 8785, "sha256": "cad0edabb7a3b710c9df4bb2be03db8beaacb6527c26d9787d6f72d0a30f26dd", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_job_details.help.txt"]},
+    {"size": 958, "unpacked": 2451, "sha256": "6c94e68a780ba445066c3453ab1bb6d71216e32d44282bd3c6228a121f5cf9f3", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_join.help.txt"]},
+    {"size": 2510, "unpacked": 11506, "sha256": "ce445ae30da19371d775e9e43882793927a2872654fe4c270578a698348bae90", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Language_Keywords.help.txt"]},
+    {"size": 654, "unpacked": 1573, "sha256": "668d5e7e4ed0e9551e9415bbc623e20955affaecf263360d0f1c77f1e8c180f2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Line_Editing.help.txt"]},
+    {"size": 1406, "unpacked": 4517, "sha256": "34aaaa4de11397215cb2778462bd0a4d6b2e58f7b560b6f52aff405d2ee92ab2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_locations.help.txt"]},
+    {"size": 1012, "unpacked": 2761, "sha256": "36ccd7847b33fa23d84da4a7e3d98821dc119c91534f5d1e53f9db6005fba41a", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_logical_operators.help.txt"]},
+    {"size": 2308, "unpacked": 6716, "sha256": "4f4607cfe8019088da7343c65cdeccf20f3b143d88d75f0a1e0d3213cd134f8a", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_methods.help.txt"]},
+    {"size": 3706, "unpacked": 13009, "sha256": "4896a7da09afa4ba971245023a1553616def5fe598eeb5d2c0a3576259f280f2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_modules.help.txt"]},
+    {"size": 1140, "unpacked": 2792, "sha256": "ecc728797338a52970872f9795128f7d2e1142cd42f4e67a28e27267b4b098e8", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_objects.help.txt"]},
+    {"size": 2440, "unpacked": 7127, "sha256": "abf5e9060b66b5a498cd735d8243a5111a2f37c82c326dd375c0bb5cd21627ef", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_operators.help.txt"]},
+    {"size": 2650, "unpacked": 9042, "sha256": "40ad4ed4d5c20a9c034adf54b8459b6f713b95ee9b9446310f9e01843722d3c0", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_parameters.help.txt"]},
+    {"size": 1022, "unpacked": 2576, "sha256": "5af6713ef8f416ef4bbd7c81fcb9caa1778ac4746ccab2eb1f7dcd254181cb08", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Parsing.help.txt"]},
+    {"size": 1824, "unpacked": 5391, "sha256": "2c04701294f26e634297d7c0da90b8f68118444796757eba42ef4e088784af01", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Path_Syntax.help.txt"]},
+    {"size": 5286, "unpacked": 19156, "sha256": "25b371904f2b56eeba166379041c68fb9372875f6accf6cef668d47c6a0d9a05", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_pipelines.help.txt"]},
+    {"size": 13294, "unpacked": 61330, "sha256": "c740fdb99bd6aa8edddce9837d34e317ae7d6f2a7b8057b708d1b5a0f4332d0a", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_preference_variables.help.txt"]},
+    {"size": 3628, "unpacked": 12425, "sha256": "ddb621ba8624aafeb28a33a57248f18368b3f1e5b999637d29253def23b8d6f5", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_profiles.help.txt"]},
+    {"size": 2424, "unpacked": 7868, "sha256": "eaf5f3bbb64fe197ee63deb95f9f643d9c7b3135358929f93819a92175def42a", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_prompts.help.txt"]},
+    {"size": 2264, "unpacked": 7867, "sha256": "99ebbf2849ccdcbbdfc6d4d08a10ea17dfa61d7890a03107b531c00f0c38dfe2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_properties.help.txt"]},
+    {"size": 2916, "unpacked": 8977, "sha256": "41adbafa18c051880e4e487d56c8ef4bdbbf72f10e2823993596aff8481c7777", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_providers.help.txt"]},
+    {"size": 2750, "unpacked": 9498, "sha256": "d65ec7906a1bcb8187e8aab371880a0bb52b99ad89e66bd3843a38331ae85c81", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_pssessions.help.txt"]},
+    {"size": 2924, "unpacked": 9527, "sha256": "2d3fb06dd2edf4172e3702d886015f491128ab7a5ae826760196c729888d7fff", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_pssession_details.help.txt"]},
+    {"size": 2106, "unpacked": 6164, "sha256": "000e798faac3e5dc3686c386a0515ccd5c23f50f59b645fded1d6a9b7fd06c23", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_PSSnapins.help.txt"]},
+    {"size": 2442, "unpacked": 8627, "sha256": "d3ff393ca9e7eac03b4100d13708df42ae4d9e87a960593d54a5c32e0f0e92ff", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Quoting_Rules.help.txt"]},
+    {"size": 990, "unpacked": 2777, "sha256": "eac4c83c40399c2293c757a2a9256beac8eeb7dbe0f0a2a828f361c6bcb82ce4", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Redirection.help.txt"]},
+    {"size": 730, "unpacked": 1765, "sha256": "10ff4b59cde544688d89ad07dc5e230658556ba187e2b378c8ae6a52752b0d69", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Ref.help.txt"]},
+    {"size": 1586, "unpacked": 5520, "sha256": "fa023b369ab994a58076ff6b973d783124ce13c69deb614d5980c7f6d92633c1", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_regular_expressions.help.txt"]},
+    {"size": 2500, "unpacked": 7969, "sha256": "f02c47cd1b8a37cff1d6e54f15d1fc6f276f92497ec9e9d1f595698fb0c54144", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_remote.help.txt"]},
+    {"size": 6702, "unpacked": 22768, "sha256": "40de3059b29a805278fd96e2b3b18595010180538da937606113f3bc76db1a4c", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_remote_FAQ.help.txt"]},
+    {"size": 3428, "unpacked": 13884, "sha256": "d20188c06d8abf31fb3f5d641ce0226a85063af8bb20046939b103562708b551", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_remote_jobs.help.txt"]},
+    {"size": 2878, "unpacked": 9132, "sha256": "19ed68b6696a13bfb38b01f1f8a1ac41771ea319f345d31d2cfe76ad66d33c18", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_remote_output.help.txt"]},
+    {"size": 2176, "unpacked": 6395, "sha256": "2b13987b0f7fa7ed66662bf4661f8f0f1f18778e9d78f9a869caa826c41de640", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_remote_requirements.help.txt"]},
+    {"size": 7732, "unpacked": 31107, "sha256": "9beed907031ab92bcd7e43e17c93382ddcad378a2276f3e2f51008a5cbb04bdb", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_remote_troubleshooting.help.txt"]},
+    {"size": 994, "unpacked": 2993, "sha256": "7b58fb203cb4faad3923b70e39e570fe95251fd893210427c883ff9ae4077112", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_requires.help.txt"]},
+    {"size": 708, "unpacked": 1574, "sha256": "90fad4f20b37e7c86de11741eceb68337be1c52f5631678d79661431d3a1b3a2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Reserved_Words.help.txt"]},
+    {"size": 1206, "unpacked": 3158, "sha256": "186300249a6de81a6ba1fddbfa6927dfcaebab0371ddfb180583126cd0b9c29a", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Return.help.txt"]},
+    {"size": 4710, "unpacked": 17690, "sha256": "ba61159b055b683e5c4406342caaa557ac3c228c175a4f83b2bb1316dfb9dfd7", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_scopes.help.txt"]},
+    {"size": 4002, "unpacked": 12594, "sha256": "13e8ac0907085c6b8f9ef11977533bfa0f76ef4e5f32b09a306836280d4cdaf8", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_scripts.help.txt"]},
+    {"size": 1326, "unpacked": 3998, "sha256": "8636be3b0ec4679b49e44d4309e453fc9039d60c065fbb5dc467cd20e1fadea2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_script_blocks.help.txt"]},
+    {"size": 2880, "unpacked": 9275, "sha256": "c1cc99c069e49d5ea153ffcaf9e2dd82ac0d2718c04673430d02e8adbf1dea1d", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_script_internationalization.help.txt"]},
+    {"size": 2940, "unpacked": 12260, "sha256": "2b598ae9c27625cf4e92bc87aaba0a7e19216adf1c3e00d28d792b526b569ee1", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Session_Configurations.help.txt"]},
+    {"size": 4028, "unpacked": 12369, "sha256": "29e6144b13bdb4e4f6ee990a05ff88733b1331b96f993fef348eccf6689628be", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Signing.help.txt"]},
+    {"size": 1528, "unpacked": 3807, "sha256": "df6ef01ccf0614ed74e9a469266691fc5dfb3e23b13871394734a5b4275e91c0", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Special_Characters.help.txt"]},
+    {"size": 3152, "unpacked": 10118, "sha256": "93d2f8789590177a75ba5a642f4cd1e5a92a1a9e4eb44f18a870f8341ea178f2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_split.help.txt"]},
+    {"size": 2126, "unpacked": 6076, "sha256": "d3b4d8a1933470f997e062090a336c7d37769115e209aa27ffcd7ef1b2502f36", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Switch.help.txt"]},
+    {"size": 1716, "unpacked": 5186, "sha256": "7a684d77cde10addf0ecfa506a0d20bc69c4395a33e2eb9565cdb3a721e12a84", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Throw.help.txt"]},
+    {"size": 6044, "unpacked": 27968, "sha256": "6fc67c20e69752bd2c729f9e63de09308811f96c7cfdbfecdad0b1c3882de269", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_transactions.help.txt"]},
+    {"size": 2520, "unpacked": 10515, "sha256": "743d625f624819d64b274ce3811e35ff41c8c65dd4de3e27e76dcd57ea812e78", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_trap.help.txt"]},
+    {"size": 2354, "unpacked": 7585, "sha256": "92176d04ae1fdc1ba160d67e7af57065eecbf81cfdd3e499a446a0cec9ee1f86", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_try_catch_finally.help.txt"]},
+    {"size": 4558, "unpacked": 20255, "sha256": "9bfb2a721d6eef54a9fb57c792351eee2ca7a8bf0cd0beefcf6f01ea184acc53", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_types.ps1xml.help.txt"]},
+    {"size": 1564, "unpacked": 5212, "sha256": "288eed9b5e01a259f546da5a44e08e53240d416587461bbc4bdd1c9092975b7a", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_type_operators.help.txt"]},
+    {"size": 2298, "unpacked": 6868, "sha256": "7a98e56b6249e1b60425857d1c733fbd2cce0bf5e0848ce17e711f860851a6d2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Variables.help.txt"]},
+    {"size": 1006, "unpacked": 2368, "sha256": "74077aefd669655631d393c7d71648446bcd81fb974c96071786127cc690a4e3", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_While.help.txt"]},
+    {"size": 1304, "unpacked": 3305, "sha256": "eba0d9e613186b60ffe3194ab3dd3e9f21f859526ab682029bf1a7026926c5b1", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_wildcards.help.txt"]},
+    {"size": 5202, "unpacked": 16145, "sha256": "1f075d3c6e53f72aa7a991fed26a64aafe6ba687f233bcb3a342ab4d6726431f", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_Windows_PowerShell_2.0.help.txt"]}
+  ]},
+  {"offset": 1061068110, "size": 767020, "sha256": "a4a9b064dd0cfbfaa340a5976b40d4bce3634c6ac5fb4bfd91e4c6c8b8468a6b", "files": [
+    {"size": 2966, "unpacked": 8880, "sha256": "97fc421761f23ad21f1ab0c6677e018fc8e3be94f9000f9ccb8f16afb5a53de7", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_WMI_Cmdlets.help.txt"]},
+    {"size": 2326, "unpacked": 7416, "sha256": "f2e579fdc195265c5b1b4523e82ca78540e136fc618ffc01db8de443bb3b296d", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/about_WS-Management_Cmdlets.help.txt"]},
+    {"size": 914, "unpacked": 2223, "sha256": "13b1d2c9eb465c94197b8e9d93cf72063b083f2964f3d835d1c1f8414a21f7a1", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/default.help.txt"]},
+    {"size": 236, "unpacked": 438, "sha256": "b71e6e8b3bc606b072f7259f339710eb68bcc7f09a488b0eb9c5058afb156d4b", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/ImportAllModules.psd1"]},
+    {"size": 22398, "unpacked": 160510, "sha256": "888ba7505afa707502ed8897e7a548fe2a7ed06e0aeb9b5d0e528a201e77be4a", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/Microsoft.PowerShell.Commands.Diagnostics.dll-Help.xml"]},
+    {"size": 239684, "unpacked": 1957661, "sha256": "086b8c991bb8639e536e504456b24650a16b2e1a8eb7c55e7e0c92bc4fc9085c", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/Microsoft.PowerShell.Commands.Management.dll-Help.xml"]},
+    {"size": 219590, "unpacked": 1602040, "sha256": "9e8c2473303abf1e4410cfc9a72065f29524a04306f0dff0e44bc143e7002f34", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/Microsoft.PowerShell.Commands.Utility.dll-Help.xml"]},
+    {"size": 2240, "unpacked": 15869, "sha256": "c8afa7c171b8e8c310a7eb86d27d04907ad060197e56f80e05d85c514cc03109", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/Microsoft.PowerShell.ConsoleHost.dll-Help.xml"]},
+    {"size": 22682, "unpacked": 154493, "sha256": "f886dd98b69382259a0f63c26b565af24a9368267ef60ee16ef49b00a7a66500", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/Microsoft.PowerShell.Security.dll-Help.xml"]},
+    {"size": 72620, "unpacked": 538884, "sha256": "5e3f986ea9b1ffa5d4245d78b378708af82a442d455f2c575aefd6c999428e71", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/Microsoft.Wsman.Management.dll-Help.xml"]},
+    {"size": 181364, "unpacked": 1268150, "sha256": "1168c8dd29c79e11aaaa17362f71969e0f9c3721a1c50c9800c32333f298c2a2", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/System.Management.Automation.dll-Help.xml"]}
+  ]},
+  {"offset": 1061856612, "size": 2096, "sha256": "f4f204a1f9901cf9feee29ffb3ebc9a9d9303cd0d7589a1904f02696f29abe61", "files": [
+    {"size": 2096, "unpacked": 10240, "sha256": "7942dd782bc87a56db08cd89cc6d04a139cb12ad8d0dbf8ecd80862a5ceef56e", "paths": ["Windows/System32/WindowsPowerShell/v1.0/en-US/powershell.exe.mui"]}
+  ]},
+  {"offset": 1062026358, "size": 311880, "sha256": "3b5c33b91123e4615a15de5433c2aed0e87bd8c35a3f964f7ba29fbc730d6216", "files": [
+    {"size": 4586, "unpacked": 20480, "sha256": "89fdb476aa9973527816c9ddaf180c7d162dbd823b3690d03279221b07fef170", "paths": ["Windows/System32/WindowsPowerShell/v1.0/PSEvents.dll"]},
+    {"size": 210542, "unpacked": 473600, "sha256": "a8fdba9df15e41b6f5c69c79f66a26a9d48e174f9e7018a371600b866867dab8", "paths": ["Windows/System32/WindowsPowerShell/v1.0/powershell.exe"]},
+    {"size": 808, "unpacked": 2048, "sha256": "bd674e836e28607103ca5801b8f6dbe662a8c35e0aaa5dbce3e57603845fb7b7", "paths": ["Windows/System32/WindowsPowerShell/v1.0/pwrshmsg.dll"]},
+    {"size": 13898, "unpacked": 28672, "sha256": "61acb031987c0b5e3295dc1331ad93f32e7127f5d5dd4f28f649cd3765208014", "paths": ["Windows/System32/WindowsPowerShell/v1.0/pwrshsip.dll"]},
+    {"size": 8920, "unpacked": 27338, "sha256": "4379bd59c1328a6811584d424df3dc193a5d607e2859d3ac1655b9124a5f100d", "paths": ["Windows/System32/WindowsPowerShell/v1.0/Certificate.format.ps1xml"]},
+    {"size": 7416, "unpacked": 27106, "sha256": "7d569c1155cfa9b7bb2ba225ee409a55c8b0e8217f3a7e05baa39da1bd7c4689", "paths": ["Windows/System32/WindowsPowerShell/v1.0/Diagnostics.Format.ps1xml"]},
+    {"size": 10186, "unpacked": 72654, "sha256": "98540086cfc986d7604ffded977ef20944d1715bf8453809ce736c919cb6e1ef", "paths": ["Windows/System32/WindowsPowerShell/v1.0/DotNetTypes.format.ps1xml"]},
+    {"size": 8320, "unpacked": 24857, "sha256": "ee7c7ea3d313f74f27ae5ec832b9214d3a2731dd62ad3621b7c290119fad56e1", "paths": ["Windows/System32/WindowsPowerShell/v1.0/FileSystem.format.ps1xml"]},
+    {"size": 6894, "unpacked": 15603, "sha256": "bd543ac559e7fee952c01b76bc0b2e2ba92b9b05fbf2b79f228b9a33aa376175", "paths": ["Windows/System32/WindowsPowerShell/v1.0/getevent.types.ps1xml"]},
+    {"size": 21164, "unpacked": 257847, "sha256": "f88172e876bbf54d22985a789648b393a4cf37fa5c100ef428aed21c3ffe2e41", "paths": ["Windows/System32/WindowsPowerShell/v1.0/Help.format.ps1xml"]},
+    {"size": 11046, "unpacked": 89703, "sha256": "bce501aad2196f4c69f8ca4517a8424aa31e2863fb42de20eba4b689d6255f75", "paths": ["Windows/System32/WindowsPowerShell/v1.0/PowerShellCore.format.ps1xml"]},
+    {"size": 8100, "unpacked": 18612, "sha256": "e0cca802af6b0081a1615a1249461bc56227a1f86e98311999a1c96e1b47c5e9", "paths": ["Windows/System32/WindowsPowerShell/v1.0/PowerShellTrace.format.ps1xml"]}
+  ]},
+  {"offset": 1062355700, "size": 27206, "sha256": "4da82fc5e7d6c8f64de851df9cca0e4d563fc636c643e2e6ee435b3f26a370c4", "files": [
+    {"size": 8474, "unpacked": 20120, "sha256": "de1626c8cd04b43ba157bdbdc548174ebb4d0ab27b0e966fb383150cc8a39f1c", "paths": ["Windows/System32/WindowsPowerShell/v1.0/Registry.format.ps1xml"]},
+    {"size": 18732, "unpacked": 168372, "sha256": "7ee8c9dd51818ce9c2b03442ef20594ba79e26b6b3af87fe08a4790a0c34bf7c", "paths": ["Windows/System32/WindowsPowerShell/v1.0/types.ps1xml"]}
+  ]},
+  {"offset": 1062384892, "size": 8462, "sha256": "34c9d3316f72fbfbf9c42acb5af61bc562d91e5e111d95266c85a3c49a9eff7d", "files": [
+    {"size": 8462, "unpacked": 24498, "sha256": "7cbb42f77ca04293ecdbc69e2633b94725dd03307ca3637bd29fb2d94ed72022", "paths": ["Windows/System32/WindowsPowerShell/v1.0/WSMan.Format.ps1xml"]}
+  ]},
+  {"offset": 1072274171, "size": 709674, "sha256": "c30341d99b4eebc48980de86063cc77fbb6f8e5d05567b447a9dfe7fc09762eb", "files": [
+    {"size": 131856, "unpacked": 515072, "sha256": "f507aa6174c9a4d4712d6930bd0a0b9e798bcf3f38ab2f6661202edd582d33f3", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/msvcm80.dll", "Windows/System32/WindowsPowerShell/v1.0/msvcm80.dll", "Windows/assembly/GAC_64/CustomMarshalers/2.0.0.0__b03f5f7f11d50a3a/msvcm80.dll", "Windows/assembly/GAC_64/ISymWrapper/2.0.0.0__b03f5f7f11d50a3a/msvcm80.dll", "Windows/assembly/GAC_64/System.Data/2.0.0.0__b77a5c561934e089/msvcm80.dll", "Windows/assembly/GAC_64/System.EnterpriseServices/2.0.0.0__b03f5f7f11d50a3a/msvcm80.dll", "Windows/assembly/GAC_64/System.Transactions/2.0.0.0__b77a5c561934e089/msvcm80.dll", "Windows/assembly/GAC_64/System.Web/2.0.0.0__b03f5f7f11d50a3a/msvcm80.dll"]},
+    {"size": 243708, "unpacked": 1068368, "sha256": "10860a572af26abfbdc035bcc5205f1ee1d53c7dbf66ca99d9c97d2003bc58d2", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/msvcp80.dll", "Windows/System32/WindowsPowerShell/v1.0/msvcp80.dll", "Windows/assembly/GAC_64/CustomMarshalers/2.0.0.0__b03f5f7f11d50a3a/msvcp80.dll", "Windows/assembly/GAC_64/ISymWrapper/2.0.0.0__b03f5f7f11d50a3a/msvcp80.dll", "Windows/assembly/GAC_64/System.Data/2.0.0.0__b77a5c561934e089/msvcp80.dll", "Windows/assembly/GAC_64/System.EnterpriseServices/2.0.0.0__b03f5f7f11d50a3a/msvcp80.dll", "Windows/assembly/GAC_64/System.Transactions/2.0.0.0__b77a5c561934e089/msvcp80.dll", "Windows/assembly/GAC_64/System.Web/2.0.0.0__b03f5f7f11d50a3a/msvcp80.dll"]},
+    {"size": 334110, "unpacked": 802640, "sha256": "fcadf16c88eec651258149616202cc29d649fe8cbbba481bea9a67c2ed82844b", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/msvcr80.dll", "Windows/System32/WindowsPowerShell/v1.0/msvcr80.dll", "Windows/assembly/GAC_64/CustomMarshalers/2.0.0.0__b03f5f7f11d50a3a/msvcr80.dll", "Windows/assembly/GAC_64/ISymWrapper/2.0.0.0__b03f5f7f11d50a3a/msvcr80.dll", "Windows/assembly/GAC_64/System.Data/2.0.0.0__b77a5c561934e089/msvcr80.dll", "Windows/assembly/GAC_64/System.EnterpriseServices/2.0.0.0__b03f5f7f11d50a3a/msvcr80.dll", "Windows/assembly/GAC_64/System.Transactions/2.0.0.0__b77a5c561934e089/msvcr80.dll", "Windows/assembly/GAC_64/System.Web/2.0.0.0__b03f5f7f11d50a3a/msvcr80.dll"]}
+  ]},
+  {"offset": 1079426379, "size": 2328960, "sha256": "5b8d4dd7c5e2aff3737699c5de414aa523c9e69f60e23d08fd2872ac0eed03ec", "files": [
+    {"size": 62546, "unpacked": 66728, "sha256": "7a76c23e16decb5255504d8f5202b504f6de940f4b6942124abbbe0ee7eb0a77", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/big5.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/big5.nlp"]},
+    {"size": 77168, "unpacked": 82172, "sha256": "4dda564bb7f224c03e2219ef803038dafdef70ab734b5fb9741e7f576564fdd4", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/bopomofo.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/bopomofo.nlp"]},
+    {"size": 68194, "unpacked": 116756, "sha256": "128c7fe5010fe8179d3ae56e504a5fbaeb431fbdc0b98b8939c41eb861c7eb8f", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/ksc.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/ksc.nlp"]},
+    {"size": 1769598, "unpacked": 4567040, "sha256": "6c113e03a79f8e100c20688af7c022ff853fd27879f8fa07b05369e6656904ac", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/mscorlib.dll", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/mscorlib.dll"]},
+    {"size": 18634, "unpacked": 45794, "sha256": "e5e4b8d04db49a76e582c57bb7dda3cf2b36546a1d75448d9fab55cb4f2d6426", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/normnfc.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/normnfc.nlp"]},
+    {"size": 13756, "unpacked": 39284, "sha256": "fbd176369fe3840184def3ee0d376781a42dcd897a8fb17a718d75c36d55c9e6", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/normnfd.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/normnfd.nlp"]},
+    {"size": 34736, "unpacked": 66384, "sha256": "1b1c7531743f910a1ee6f5f8da2e6fe149fc7ac4aaa9d93f679aff7dd79d0bdf", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/normnfkc.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/normnfkc.nlp"]},
+    {"size": 29944, "unpacked": 60294, "sha256": "5b7b87b5443ea1235860b7ad4b28571da3be6f8571249cf0dd1927e83ae9592d", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/normnfkd.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/normnfkd.nlp"]},
+    {"size": 76328, "unpacked": 83748, "sha256": "ec6f3f154fe4a0da6517b74c5ed7b6577b699866ac0e2cb8599dd1c8dde47d85", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/prc.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/prc.nlp"]},
+    {"size": 78700, "unpacked": 83748, "sha256": "b83682ea207c8d6154783e5ee5bde97ed2ffd2ab1db6fe5d3781f6d3a805295c", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/prcp.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/prcp.nlp"]},
+    {"size": 60974, "unpacked": 262148, "sha256": "fea7be09d42c697d1ea58ccb6f566f48e15eab79d6a1fd2095a581ff866c5a9e", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/sortkey.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/sortkey.nlp"]},
+    {"size": 7660, "unpacked": 20320, "sha256": "c25c23d38f01e5a4186207454e069d326ad5aff86faf9d91237d9fdcb320a6bd", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/sorttbls.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/sorttbls.nlp"]},
+    {"size": 26370, "unpacked": 28288, "sha256": "0872b7ae336fcf85dee131fea3b126acd7aa1fe5b9341d65d1eaa581297cf2bc", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/xjis.nlp", "Windows/assembly/GAC_64/mscorlib/2.0.0.0__b77a5c561934e089/xjis.nlp"]},
+    {"size": 4352, "unpacked": 10752, "sha256": "956c5bcec75281068da28ed5b9e9706329b84940464a1cd3f0021acb1269ab77", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/Accessibility.dll", "Windows/assembly/GAC_MSIL/Accessibility/2.0.0.0__b03f5f7f11d50a3a/Accessibility.dll"]}
+  ]},
+  {"offset": 1082661634, "size": 28002, "sha256": "fc8a42a0ee1e230a97cd75466f6aab7110a6e7173928a72681cda29816b85261", "files": [
+    {"size": 28002, "unpacked": 60272, "sha256": "19fa4f16b231fa36e98c4827b91c8c60de987ea81d5a0ac54febce8ea3e0101c", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.EnterpriseServices.Thunk.dll"]}
+  ]},
+  {"offset": 1082920864, "size": 934611, "sha256": "ea33476caf2de787885bf9689866bc5b0635d8a3b28cef45bdd930fbbba6ba1f", "files": [
+    {"size": 6072, "unpacked": 13312, "sha256": "1c66ad0c890b5a5bccf33f0fdcea04b121182d109943357f294fef5e73a78be5", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/cscompmgd.dll"]},
+    {"size": 221, "unpacked": 221, "sha256": "2676edf40299f52f249ce15ea1da621c8019364b85647c54b9fea2abdba85565", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/csc.exe.config"]},
+    {"size": 29446, "unpacked": 141632, "sha256": "3c9f35d31dca56c16ffb76bc5d5106e48c1ea1b52f2bbead3c204caac34aec4c", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/1033/cscompui.dll"]},
+    {"size": 818948, "unpacked": 1983304, "sha256": "d65091b61b34ac47d54e12c7a1db8377e00d11b461ac2ae560f1be2bf50d35b8", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/cscomp.dll"]},
+    {"size": 41594, "unpacked": 87864, "sha256": "2c623c8d4a531778292d1f360019cea36200bee11be96662b7ec907b514fd3e6", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/csc.exe"]},
+    {"size": 438, "unpacked": 976, "sha256": "ac67f988736f7a164bc031d99491baeeb9c479dc6fd5a6fd9ba26def6a1389fe", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/csc.rsp"]},
+    {"size": 12788, "unpacked": 28496, "sha256": "a6d1e4ca40843b0b9b32019e69479457d46ca99a2804e937cdc385c9dedfde62", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/Culture.dll"]},
+    {"size": 5342, "unpacked": 10048, "sha256": "d9f169e7076a0a4d8c64102dd8ccc38029832f49ed5c6107013b96fea991469a", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/1033/CvtResUI.dll"]},
+    {"size": 19762, "unpacked": 38216, "sha256": "0300ca237cf2d7d4a415612a68ab9bbdf3226fa6a055ced19e13df862ec4fb98", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/cvtres.exe"]}
+  ]},
+  {"offset": 1083874761, "size": 320086, "sha256": "c148e192401ffc61535b990547283a8b2fae3660f6fd53d5e69ff14e0e01359f", "files": [
+    {"size": 320086, "unpacked": 797016, "sha256": "f0685a5cc2a62e6f119ab49434074b3dd58ed0f6f621e33357c8a9d3cc3dd7da", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/diasymreader.dll"]}
+  ]},
+  {"offset": 1084324896, "size": 8300, "sha256": "cad89be37f52dca0b454f26ac9bef005f26dabf501a69a66e062ed872c12e7fb", "files": [
+    {"size": 8300, "unpacked": 17736, "sha256": "51a59f3eabdb31da9903926589b8e6ba87f7a4b8886c27060331440622eb7710", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/fusion.dll"]}
+  ]},
+  {"offset": 1084480768, "size": 2654, "sha256": "5a5138c933b5634a7746aed74a610aa0b1a7a1f0a425f42240260491e1a97c3c", "files": [
+    {"size": 2654, "unpacked": 20057, "sha256": "c14c2b2c1738c9cc19fdb149bfe4146a0ed0c4a2a46f98316906c5273ebda2d1", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/CONFIG/machine.config"]}
+  ]},
+  {"offset": 1084865250, "size": 488272, "sha256": "b0f53df70b2dd90aad5f08b76de86203f5846d6bbef2a5d319ce73520f9844c3", "files": [
+    {"size": 279632, "unpacked": 749568, "sha256": "85b89003d359a7e1d3c6c19746c0cbdbd756f2189271f1b2b71490bd67a928eb", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/Microsoft.JScript.dll", "Windows/assembly/GAC_MSIL/Microsoft.JScript/8.0.0.0__b03f5f7f11d50a3a/Microsoft.JScript.dll"]},
+    {"size": 208640, "unpacked": 610304, "sha256": "44499fad646f624e9144cbadb4683a60bb592032f23d73f2dc8c73337664c226", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/Microsoft.VisualBasic.dll", "Windows/assembly/GAC_MSIL/Microsoft.VisualBasic/8.0.0.0__b03f5f7f11d50a3a/Microsoft.VisualBasic.dll"]}
+  ]},
+  {"offset": 1085421088, "size": 644332, "sha256": "64ab3ef9847517c3e7ea1f1118064374d07f95a2bc5668d316ba982faeb64e08", "files": [
+    {"size": 644332, "unpacked": 1755480, "sha256": "9d7282c2ee2abb3c271c591b870abd8bbbe0e3ee3bbbea6e36b7e2dc8b956bf5", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/mscordacwks.dll"]}
+  ]},
+  {"offset": 1086104552, "size": 202136, "sha256": "5513727d01409547a41830f90974b13578c1040f21b9567764a96b5dec9f9e73", "files": [
+    {"size": 202136, "unpacked": 576848, "sha256": "6129395044367505bbd0c4dd1942ffa2c4d27d0afa7c1ec91b43646fcb56c519", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/mscordbi.dll"]}
+  ]},
+  {"offset": 1086312272, "size": 177040, "sha256": "eeafb71a60bf73ca1720aa64fa82ce05bb7948c518c6a1cf85464a5c5f74a425", "files": [
+    {"size": 177040, "unpacked": 444752, "sha256": "f86eafbf7aa41d8425156c07398edc3bd42f1690bd3e15d27aef2eda86549f15", "paths": ["Windows/System32/mscoree.dll"]}
+  ]},
+  {"offset": 1086564694, "size": 760096, "sha256": "03fcb0154062448fd21f64d73cb028d8b253e408270b4e174f5f39b701a7381e", "files": [
+    {"size": 713278, "unpacked": 1576272, "sha256": "a4443d54bd9f9e0ea6ae4700f0921ad8bce04a54ea66a76b1944d7186695276e", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/mscorjit.dll"]},
+    {"size": 46818, "unpacked": 113488, "sha256": "b5dc8c09c08d6c659af6330176ed963d52cb30b53dc763c03935f4faa88e0fdc", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/mscorld.dll"]}
+  ]},
+  {"offset": 1087462996, "size": 74058, "sha256": "71217307ea3c9c7c1ce2c6fa338539312ce663e1e57b5d338c8834c858d0401b", "files": [
+    {"size": 74058, "unpacked": 165712, "sha256": "f674a23628241d6ab133e081966b5fa7dfa597e966096970c2172783124cf3dc", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/mscorpe.dll"]}
+  ]},
+  {"offset": 1087540516, "size": 65840, "sha256": "c89a07ec53e68c48eab5fcb81325c5dfde54cb674784ac24d4793f869beebdc2", "files": [
+    {"size": 65840, "unpacked": 341840, "sha256": "ebce66ac5593d9cb55400bf08e8083b0e2b5e8129b8447a54d8486befb0c964c", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/mscorrc.dll"]}
+  ]},
+  {"offset": 1087615814, "size": 44752, "sha256": "7881fb60d0227e273088b67077e93a3d052f98797a32de4e780fefecaba4e8d6", "files": [
+    {"size": 36894, "unpacked": 85312, "sha256": "c3a7d31624240142f745c2d5a86d383386ecda875b8aca0c3081f995ce1ef900", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/mscorsec.dll"]},
+    {"size": 7858, "unpacked": 16704, "sha256": "4a3db7be95a9de2617dc72c96f84a7615a5cde3029b34c967f08a7c8465f45d9", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/mscorsn.dll"]}
+  ]},
+  {"offset": 1087885898, "size": 4023604, "sha256": "bf47b4aebb8ec47e79907a7e105d40ca715eeb5b263fa0803891a23971d39ce4", "files": [
+    {"size": 4023604, "unpacked": 9992528, "sha256": "6c94a303deb6aeae8f8c2151bf617cc40689904e9252808b11bf636b612c69a9", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/mscorwks.dll"]}
+  ]},
+  {"offset": 1091966938, "size": 12964, "sha256": "70643a7e26c991c706a3da1a0676cfaea8c7a1407ef4fd2e41012eef1ea53b22", "files": [
+    {"size": 12964, "unpacked": 24392, "sha256": "daa40a86aad9298007ab0405cd448c973cf6ad78332cbe56a1cb2369d9104437", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/normalization.dll"]}
+  ]},
+  {"offset": 1092334958, "size": 474156, "sha256": "7295f8b50d7f73f6ba29f6f37f03de84af8c5e8109b8ad2c930e587f5de20147", "files": [
+    {"size": 36680, "unpacked": 110592, "sha256": "cc2899ef7700e7b13881af1b14b2c5f362237e160bbb210fd662bc4c972f7dfd", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/sysglobl.dll", "Windows/assembly/GAC_MSIL/sysglobl/2.0.0.0__b03f5f7f11d50a3a/sysglobl.dll"]},
+    {"size": 26244, "unpacked": 81920, "sha256": "ef6cc585db3c18937ff59224571041d2d43864efceaa525c26a364f91e311e9d", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Configuration.Install.dll", "Windows/assembly/GAC_MSIL/System.Configuration.Install/2.0.0.0__b03f5f7f11d50a3a/System.Configuration.Install.dll"]},
+    {"size": 143942, "unpacked": 425984, "sha256": "627785440eae2d9db644415353ca69d491af9182c1533dad18cd36d4002eb902", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.configuration.dll", "Windows/assembly/GAC_MSIL/System.Configuration/2.0.0.0__b03f5f7f11d50a3a/System.configuration.dll"]},
+    {"size": 267290, "unpacked": 745472, "sha256": "e7427591420de28af710ca542d8396b21df640769e87f895f73b0b86260e6428", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Data.SqlXml.dll", "Windows/assembly/GAC_MSIL/System.Data.SqlXml/2.0.0.0__b77a5c561934e089/System.Data.SqlXml.dll"]}
+  ]},
+  {"offset": 1093084080, "size": 1316850, "sha256": "e73d98690aed7d439038b7cf50db17c863d592c227c00c35c569e5436ddee5d8", "files": [
+    {"size": 1114972, "unpacked": 4927488, "sha256": "426062fe1c07f7082c7a9dfb5c87e02aeef7a2fd6075798ae849c118ed9bc92a", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Design.dll", "Windows/assembly/GAC_MSIL/System.Design/2.0.0.0__b03f5f7f11d50a3a/System.Design.dll"]},
+    {"size": 63796, "unpacked": 188416, "sha256": "e408e146350ad74ac9cef46680684554d3aeb0850354ea3b720d2354694d0aa4", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.DirectoryServices.Protocols.dll", "Windows/assembly/GAC_MSIL/System.DirectoryServices.Protocols/2.0.0.0__b03f5f7f11d50a3a/System.DirectoryServices.Protocols.dll"]},
+    {"size": 138082, "unpacked": 401408, "sha256": "0e088f8a027ab27271d7f3d5482f6f0da22d236fe42c33291f886c78430fe2c6", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.DirectoryServices.dll", "Windows/assembly/GAC_MSIL/System.DirectoryServices/2.0.0.0__b03f5f7f11d50a3a/System.DirectoryServices.dll"]}
+  ]},
+  {"offset": 1094429900, "size": 317394, "sha256": "8a533fb76fbcd12940ef34a1811273f4dae7e0258110dcd29361b65733f294d4", "files": [
+    {"size": 200092, "unpacked": 626688, "sha256": "e3dc45e153bbe2dd220a292078bb724df718237fed39f1bcd9112a1c7fe56b1f", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Drawing.dll", "Windows/assembly/GAC_MSIL/System.Drawing/2.0.0.0__b03f5f7f11d50a3a/System.Drawing.dll"]},
+    {"size": 117302, "unpacked": 385024, "sha256": "ad2d29169cc3a22d3f14914c803ebc14608d769b5320f9e06bcf0887da6b44a0", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Management.dll", "Windows/assembly/GAC_MSIL/System.Management/2.0.0.0__b03f5f7f11d50a3a/System.Management.dll"]}
+  ]},
+  {"offset": 1094831674, "size": 284592, "sha256": "7adf9b8a8f348770573a0350d0f727b56940ccb974a494e14d8cb83a02a5ee20", "files": [
+    {"size": 45130, "unpacked": 131072, "sha256": "4389c45fefd27b7889153e733f2637e702e129f23cb53ab584f6df7fa09a4993", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Runtime.Serialization.Formatters.Soap.dll", "Windows/assembly/GAC_MSIL/System.Runtime.Serialization.Formatters.Soap/2.0.0.0__b03f5f7f11d50a3a/System.Runtime.Serialization.Formatters.Soap.dll"]},
+    {"size": 112212, "unpacked": 303104, "sha256": "0ef9b0934abcca9bf87384b9af1d01d1ae3752ca9604d87b0ed9db4f23285b7e", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Runtime.Remoting.dll", "Windows/assembly/GAC_MSIL/System.Runtime.Remoting/2.0.0.0__b77a5c561934e089/System.Runtime.Remoting.dll"]},
+    {"size": 89872, "unpacked": 258048, "sha256": "9f3e5082278db666d331c8a16b8a32b3e3b93cb30a090ecc5163268c7015266d", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Security.dll", "Windows/assembly/GAC_MSIL/System.Security/2.0.0.0__b03f5f7f11d50a3a/System.Security.dll"]},
+    {"size": 37378, "unpacked": 114688, "sha256": "71e89d7a932c71d51957a30052748976d2bc00918d819e3238b120c966e6e8d9", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.ServiceProcess.dll", "Windows/assembly/GAC_MSIL/System.ServiceProcess/2.0.0.0__b03f5f7f11d50a3a/System.ServiceProcess.dll"]}
+  ]},
+  {"offset": 1095403450, "size": 3528424, "sha256": "f5a041e2c8b7ce64d31f6fc68bb13aaaca46a37f038aebe212cfd83c90517bcd", "files": [
+    {"size": 217298, "unpacked": 839680, "sha256": "de2322eb3cbc555fc47897773c7c7dc57d690dcc657a52834fb2d4514dea155e", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Web.Services.dll", "Windows/assembly/GAC_MSIL/System.Web.Services/2.0.0.0__b03f5f7f11d50a3a/System.Web.Services.dll"]},
+    {"size": 1600408, "unpacked": 5025792, "sha256": "1853402e89c7c8436747be26b023ef306edd1a1ad3f5ddccdd30504067d86e44", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Windows.Forms.dll", "Windows/assembly/GAC_MSIL/System.Windows.Forms/2.0.0.0__b77a5c561934e089/System.Windows.Forms.dll"]},
+    {"size": 647368, "unpacked": 2048000, "sha256": "555b1f6e2a11c61f2881e351229a43e6fb74163d2c6c6ff8411b058d41c4b35f", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.XML.dll", "Windows/assembly/GAC_MSIL/System.Xml/2.0.0.0__b77a5c561934e089/System.XML.dll"]},
+    {"size": 1063350, "unpacked": 3190784, "sha256": "3844307eb7a42715ade292a2eb154fb6eaa754321016121ff638c02c6cbd57e4", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.dll", "Windows/assembly/GAC_MSIL/System/2.0.0.0__b77a5c561934e089/System.dll"]}
+  ]},
+  {"offset": 1099770892, "size": 34654, "sha256": "b8946c5881c0d8b55dd55ed398cc59c61008617500852c5b40804cd37469f4dc", "files": [
+    {"size": 34654, "unpacked": 189248, "sha256": "eee7d3fda0430786af55dc9b2db9e28d19e88eb7c9a347790aff983c6a69f190", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/1033/vbc7ui.dll"]}
+  ]},
+  {"offset": 1100113560, "size": 19182, "sha256": "0408ef9d648e2df0cb23af712578fd7c2039bfd267588451f1b423bc133742f3", "files": [
+    {"size": 19182, "unpacked": 42328, "sha256": "593fb37cf24b7987143aec2182d21d7cb08c09d70e1c57a9209184d57af980c4", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/WMINet_Utils.dll"]}
+  ]},
+  {"offset": 1100133072, "size": 70356, "sha256": "f3f26b65a7f682ee78cdff0711d36e96bae3f6edafb5eb938696031ae2f42858", "files": [
+    {"size": 61938, "unpacked": 126280, "sha256": "d1bee86d882b372e58d086c1a36fbd8cd81b2037925a79aa7eeae86725143c03", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/alink.dll"]},
+    {"size": 8418, "unpacked": 24896, "sha256": "0876351e3eeeabc42b602032528887c6de51c38cd7cb9b5cba86ebb1d21f7a28", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/1033/alinkui.dll"]}
+  ]},
+  {"offset": 1106533152, "size": 2819254, "sha256": "037a55dc85e4b26fc42f0faf093068223d7279ddb3974ae92c664f34c3ad4b4d", "files": [
+    {"size": 959554, "unpacked": 3095552, "sha256": "fccb7e7d74ac2e26b18af18c17450517b4f64673bd680361f2ada5b948cd2bd1", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Data.dll", "Windows/assembly/GAC_64/System.Data/2.0.0.0__b77a5c561934e089/System.Data.dll"]},
+    {"size": 93972, "unpacked": 245760, "sha256": "87d932102d94d91e090a251f926319bd734138a75bc40646ed7f2606fbb02719", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.EnterpriseServices.dll", "Windows/assembly/GAC_64/System.EnterpriseServices/2.0.0.0__b03f5f7f11d50a3a/System.EnterpriseServices.dll"]},
+    {"size": 48878, "unpacked": 133120, "sha256": "bd2dd399c9197d2f61e99d8c60edc3cc76c0b907d92b12c459e0d84543689874", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.EnterpriseServices.Wrapper.dll", "Windows/assembly/GAC_64/System.EnterpriseServices/2.0.0.0__b03f5f7f11d50a3a/System.EnterpriseServices.Wrapper.dll"]},
+    {"size": 88898, "unpacked": 283136, "sha256": "6e628a618f23a8490727acaa25bfaa908e392f6b9f261e4e3674b3a1e2b03e4b", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Transactions.dll", "Windows/assembly/GAC_64/System.Transactions/2.0.0.0__b77a5c561934e089/System.Transactions.dll"]},
+    {"size": 1627952, "unpacked": 5259264, "sha256": "ae28da6a80dbd0f169e119027f9471edb38440e51a3b989f9b3fff5176810998", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/System.Web.dll", "Windows/assembly/GAC_64/System.Web/2.0.0.0__b03f5f7f11d50a3a/System.Web.dll"]}
+  ]},
+  {"offset": 1125087896, "size": 646, "sha256": "d3061c59db22863dcb390a88b03c3fa61c92f75e3be20e39fdb284dd2bbba4b4", "files": [
+    {"size": 646, "unpacked": 1872, "sha256": "5ec83bbf2a027a0270ab2e452f0c3281535cd119921603dc5e6ef8566ad777b3", "paths": ["Windows/Microsoft.NET/Framework64/v2.0.50727/Microsoft.VC80.CRT.manifest", "Windows/System32/WindowsPowerShell/v1.0/Microsoft.VC80.CRT.manifest", "Windows/assembly/GAC_64/CustomMarshalers/2.0.0.0__b03f5f7f11d50a3a/Microsoft.VC80.CRT.manifest", "Windows/assembly/GAC_64/ISymWrapper/2.0.0.0__b03f5f7f11d50a3a/Microsoft.VC80.CRT.manifest", "Windows/assembly/GAC_64/System.Data/2.0.0.0__b77a5c561934e089/Microsoft.VC80.CRT.manifest", "Windows/assembly/GAC_64/System.EnterpriseServices/2.0.0.0__b03f5f7f11d50a3a/Microsoft.VC80.CRT.manifest", "Windows/assembly/GAC_64/System.Transactions/2.0.0.0__b77a5c561934e089/Microsoft.VC80.CRT.manifest", "Windows/assembly/GAC_64/System.Web/2.0.0.0__b03f5f7f11d50a3a/Microsoft.VC80.CRT.manifest"]}
+  ]},
+  {"offset": 1130160254, "size": 468946, "sha256": "94d3ea505a19b528b4ca9585e6d4925db54291b4ee694825161cbbd74bc9a376", "files": [
+    {"size": 4166, "unpacked": 10752, "sha256": "9f9a02bf5d7d81ff9c8604c18d097db7c4aea3f4742fdd9c71cf0b37fd1e5b21", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.PowerShell.Commands.Diagnostics.Resources/1.0.0.0_en_31bf3856ad364e35/Microsoft.PowerShell.Commands.Diagnostics.resources.dll"]},
+    {"size": 7860, "unpacked": 36864, "sha256": "ebbc0dab0c87e57c0dca0b3c3f54a5e6427c553fd71a3e6337ae63203d0e7c72", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.PowerShell.Commands.Management.Resources/1.0.0.0_en_31bf3856ad364e35/Microsoft.PowerShell.Commands.Management.Resources.dll"]},
+    {"size": 9074, "unpacked": 40960, "sha256": "2e23b91f3c5c86dca28758ce260f51cb5e44d71f44feb1f4d7f8a8425848925e", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.PowerShell.ConsoleHost.Resources/1.0.0.0_en_31bf3856ad364e35/Microsoft.PowerShell.ConsoleHost.Resources.dll"]},
+    {"size": 35684, "unpacked": 102400, "sha256": "98a0018fef1a1803ea8341deab57dfe97ff2baf6e900da84dbcd90838b7d9918", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.PowerShell.Commands.Diagnostics/1.0.0.0__31bf3856ad364e35/Microsoft.PowerShell.Commands.Diagnostics.dll"]},
+    {"size": 12378, "unpacked": 49152, "sha256": "eb4303bfc7d649b7c1f32ad7b58ad584d4f83b2cea1467d7e6e19037ac2a9397", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.PowerShell.Commands.Utility.Resources/1.0.0.0_en_31bf3856ad364e35/Microsoft.PowerShell.Commands.Utility.Resources.dll"]},
+    {"size": 96220, "unpacked": 290816, "sha256": "f5d104949a485dad2dc58288d4bc89bcb0212720e13eb83b3290343b561c913c", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.PowerShell.Commands.Management/1.0.0.0__31bf3856ad364e35/Microsoft.PowerShell.Commands.Management.dll"]},
+    {"size": 197722, "unpacked": 667648, "sha256": "a057a261463f9772402641c503545f9d1cca21aad8770063d2a363fa40dea16d", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.PowerShell.Commands.Utility/1.0.0.0__31bf3856ad364e35/Microsoft.PowerShell.Commands.Utility.dll"]},
+    {"size": 78250, "unpacked": 200704, "sha256": "0401bca17d8d2ab46921934fe65ae618884910ac8f4342d2ee9f06da0c4d1113", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.PowerShell.ConsoleHost/1.0.0.0__31bf3856ad364e35/Microsoft.PowerShell.ConsoleHost.dll"]},
+    {"size": 3266, "unpacked": 9216, "sha256": "d22da4ecf86a904e73cf5e91d7ed7d5dd9d9f4f7ccc5064c4f0278a5aaca77fa", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.PowerShell.Security.Resources/1.0.0.0_en_31bf3856ad364e35/Microsoft.PowerShell.Security.Resources.dll"]},
+    {"size": 24326, "unpacked": 77824, "sha256": "b529f83124d27d70e1d49348cc59392b6f30920e3780b0c4c672f37690d0321f", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.PowerShell.Security/1.0.0.0__31bf3856ad364e35/Microsoft.PowerShell.Security.dll"]}
+  ]},
+  {"offset": 1130931616, "size": 77320, "sha256": "49fca74c950e7ac42480a3df72f2da83f88dc49fdb9ce7892bef221e6430c26e", "files": [
+    {"size": 4596, "unpacked": 13824, "sha256": "af8559c03ab698bc8bc60a6035f0689842f2e009f0da7e0f8acbf5452162e3b9", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.WSMan.Management.Resources/1.0.0.0_en_31bf3856ad364e35/Microsoft.WSMan.Management.resources.dll"]},
+    {"size": 69948, "unpacked": 286720, "sha256": "6d372dd03755ccf6096c3bdffc97057675496c6f73bf58b6233c959b495e75cc", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.WSMan.Management/1.0.0.0__31bf3856ad364e35/Microsoft.WSMan.Management.dll"]},
+    {"size": 2776, "unpacked": 7168, "sha256": "8af7b2ea211ba948944fdc9d2e8e47c72234a1497b872893eb340bf503bcc9ed", "paths": ["Windows/assembly/GAC_MSIL/Microsoft.WSMan.Runtime/1.0.0.0__31bf3856ad364e35/Microsoft.WSMan.Runtime.dll"]}
+  ]},
+  {"offset": 1131231622, "size": 224392, "sha256": "01c59b2f17cd53b146f886c300a91da6b7a655b5cc0eeceddde3da914a44e175", "files": [
+    {"size": 208488, "unpacked": 667648, "sha256": "50e552009159f5c33fd1d0ed5c501731b96c114c70d958affa1b4fc6ab73aa91", "paths": ["Windows/assembly/GAC_MSIL/System.Core/3.5.0.0__b77a5c561934e089/System.Core.dll"]},
+    {"size": 15904, "unpacked": 53248, "sha256": "aed1f7d5984fcfd814f2e5dd5b80cb9bb8c2acda2e5b6de2b960877aafd06edc", "paths": ["Windows/assembly/GAC_MSIL/System.Data.DataSetExtensions/3.5.0.0__b77a5c561934e089/System.Data.DataSetExtensions.dll"]}
+  ]},
+  {"offset": 1133432022, "size": 1050880, "sha256": "31b46b1d348b0a644f81ebcc5f71deec997be069fb7e2a78cf09863d31dde366", "files": [
+    {"size": 75558, "unpacked": 253952, "sha256": "8f27f759193dd36b728bcc20ded1a4377b5de3b55e899fb43e857fbdac495e7a", "paths": ["Windows/assembly/GAC_MSIL/System.Management.Automation.Resources/1.0.0.0_en_31bf3856ad364e35/System.Management.Automation.Resources.dll"]},
+    {"size": 975322, "unpacked": 3010560, "sha256": "ac76d6ab7c2bb8139489e912b59705c4c741ac3e3d7b82dc9ff77098231bb01b", "paths": ["Windows/assembly/GAC_MSIL/System.Management.Automation/1.0.0.0__31bf3856ad364e35/System.Management.Automation.dll"]}
+  ]},
+  {"offset": 1138862926, "size": 47868, "sha256": "6836afbcb7d92f5e18c62946b9077b23718085434188b8808cc5ba0074cddbaa", "files": [
+    {"size": 47868, "unpacked": 139264, "sha256": "2d72acad2f9a20df52bdde3f60ef0a73593884bed79adffbdbf2f9f52a0bde46", "paths": ["Windows/assembly/GAC_MSIL/System.Xml.Linq/3.5.0.0__b77a5c561934e089/System.Xml.Linq.dll"]}
+  ]}
+]

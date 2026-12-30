@@ -13,7 +13,6 @@ import hivex
 
 from enroll import enroll, serial
 from install import BCD, ESP, HERE, guest_file, install, qemu, run
-import runtime
 
 
 def variables(phase):
@@ -22,7 +21,7 @@ def variables(phase):
     return {v["name"]: bytes.fromhex(v["data"]) for v in json.loads(output.read_text())["variables"]}
 
 
-def stage(signed, shim, payload):
+def stage(signed, shim):
     cert = (signed / "UefiSeven.cer").read_bytes()
     initial = variables("before")
     if cert in initial["db"] or any(k.startswith("Mok") for k in initial):
@@ -34,7 +33,7 @@ def stage(signed, shim, payload):
     guest_file("go.cmd", "go.cmd")
     tools = HERE.parents[1] / "SecureBoot"
     run("mmd", "-i", ESP, "::/PS2Test")
-    run("mcopy", "-s", "-i", ESP, payload / "Windows", payload / "ps2.reg", "go.cmd", "test.ps1",
+    run("mcopy", "-i", ESP, "go.cmd", "test.ps1",
         tools / "Request-UefiSevenMok.ps1", tools / "Common.ps1", tools / "Mok.ps1", tools / "Firmware.cs",
         "UefiSeven.ini", signed / "UefiSeven.cer", signed / "UefiSeven.signed.efi",
         shim / "mmx64.efi.signed", shim / "shimx64.efi.signed", "::/PS2Test/")
@@ -127,17 +126,16 @@ def verify_boot(phase, initial, cert, previous=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("image", type=Path, help="fresh disk created by tests/create_pe31.py")
+    parser.add_argument("image", type=Path, help="fresh disk created by tests/create_pe31.py --powershell")
     parser.add_argument("bootstrap", type=Path, help="public DER certificate used for that disk")
     parser.add_argument("signed", type=Path, help="directory with a separately signed EFI and public certificate")
-    parser.add_argument("dvd", type=Path, help="mounted English x64 WES7 SP1 IBW DVD")
     parser.add_argument("work", type=Path, help="new scratch directory outside the repository")
     parser.add_argument("--shim", type=Path, default=Path("shim"), help="output from SecureBoot/get-shim.sh")
     args = parser.parse_args()
-    image, bootstrap, signed, dvd, shim = (p.resolve(strict=True) for p in
-                                           (args.image, args.bootstrap, args.signed, args.dvd, args.shim))
-    if not image.is_file() or not dvd.is_dir():
-        parser.error("supply a create_pe31.py image file and a mounted DVD directory")
+    inputs = (args.image, args.bootstrap, args.signed, args.shim)
+    image, bootstrap, signed, shim = (p.resolve(strict=True) for p in inputs)
+    if not image.is_file():
+        parser.error("supply a create_pe31.py --powershell image")
     for path in (bootstrap, signed / "UefiSeven.cer", signed / "UefiSeven.signed.efi",
                  shim / "shimx64.efi.signed", shim / "mmx64.efi.signed"):
         if not path.is_file():
@@ -149,11 +147,8 @@ def main():
     os.umask(0o077)
     args.work.mkdir()
     os.chdir(args.work)
-    payload = Path("payload")
-    payload.mkdir()
-    runtime.build(dvd, payload)
     install(image, bootstrap)
-    before = stage(signed, shim, payload)
+    before = stage(signed, shim)
     cert = (signed / "UefiSeven.cer").read_bytes()
     live = verify_boot("live", before, cert)
     verify_disk(signed, shim)

@@ -67,6 +67,8 @@ def install(image, certificate):
     run(os.environ.get("CC_WIN64", "x86_64-w64-mingw32-gcc"), "-Os", "-s", "-Wall", "-Werror",
         HERE / "pecheck.c", "-o", "pecheck.exe", "-lwimgapi", "-ladvapi32")
     run("mcopy", "-i", disk, "::/sources/boot.wim", ".")
+    # Fail before starting QEMU if the caller passed the basic WinPE image.
+    run("wimlib-imagex", "dir", "boot.wim", "1", "--path=/ps2.cmd", stdout=subprocess.DEVNULL)
     run("wimlib-imagex", "update", "boot.wim", "1",
         input=b"add setup.cmd /Windows/System32/startnet.cmd\n", stdout=subprocess.DEVNULL)
     run("mcopy", "-o", "-i", disk, "boot.wim", "::/sources/")

@@ -10,15 +10,14 @@ firmware to check persistence.
 ## Run from the repository root
 
 Use an unsigned X64 build. Keep Microsoft media, generated images and
-test keys outside the repository. By default the launcher downloads the
-[English x64 Windows Embedded Standard 7 SP1 Image Builder Wizard evaluation](https://www.microsoft.com/en-us/download/details.aspx?id=11887)
-from Microsoft for the guest PowerShell runtime.
+test keys outside the repository. The launcher builds an image with the
+PowerShell runtime already in boot.wim. No DVD or separate payload is needed.
 
 Install the [WinPE builder dependencies](../../README.md#optional-windows-pe-31-boot-test)
 including ms-delta. On Debian or Ubuntu the additional packages are
 
 ~~~sh
-sudo apt install unrar openssl sbsigntool curl dpkg mtools cabextract wimtools \
+sudo apt install openssl sbsigntool curl dpkg mtools cabextract wimtools \
   ovmf qemu-system-x86 python3-virt-firmware python3-hivex gcc-mingw-w64-x86-64
 ~~~
 
@@ -31,29 +30,33 @@ to override x86_64-w64-mingw32-gcc. The compiler needs the wimgapi import librar
 EFI=../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi
 lab=$(mktemp -d)/pe31-mok
 bash tests/smoke_pe31_mok.sh "$EFI" "$lab"
-DVD="$lab/wes7"
 ~~~
 
-The downloader checks all seven archive parts (3.1 GB total) against pinned
-SHA-256 digests before calling unrar. It streams and verifies the ISO without
-running the self-extractor or mounting the DVD. It keeps only five CABs and
-sources/install.wim under "$lab/wes7" and removes the temporary archives.
-Use the multi-volume unrar from Debian non-free or Ubuntu multiverse.
+The launcher requires a new directory. It creates two independent test
+signers, downloads the pinned Debian shim pair and runs the WinPE builder
+with `--powershell`. The guest has no network device. Look in `$lab/run`
+for the results.
 
-To skip that download and the unrar dependency, pass a mounted or extracted
-English x64 WES7 SP1 IBW DVD directory, or a previous run's wes7 directory.
-It must contain DS/Packages and sources/install.wim.
+## Build just the image
 
 ~~~sh
-DVD=/mnt/wes7-sp1-x64
-bash tests/smoke_pe31_mok.sh "$EFI" "$DVD" "$lab"
+python3 tests/create_pe31.py UefiSeven.signed.efi pe31-ps2.img --powershell
 ~~~
 
-The launcher requires a new directory. It uses the existing signing helper
-twice to create independent bootstrap and MOK signers. It downloads the
-pinned Debian shim pair and calls the WinPE builder, which caches about
-559 MiB from Microsoft on the first run. The VM has no network device.
-Look in "$lab/run" for the results.
+The basic builder uses about 559 MiB of Microsoft downloads for WinPE 3.1
+and KB5073695. The optional PowerShell runtime adds 42 HTTP ranges
+(23,005,135 bytes, 21.94 MiB) from the [Microsoft Hyper-V Server 2008 R2 SP1
+ISO](https://www.microsoft.com/en-us/download/details.aspx?id=20196).
+Both sources share the verified cache at `~/.cache/uefiseven/pe31` or
+`--cache`. Omit `--powershell` for the basic image.
+
+The range map is specific to this ISO. The builder requires exact HTTP 206
+responses and checks the map, compressed ranges and extracted resources
+against pinned SHA-256 hashes. It uses libwim from wimtools to decompress
+207 WIM resources into 276 paths. Only private VC80 manifest copies have
+their assembly identity adjusted. No Microsoft binaries are stored here.
+The guest loads the registry settings needed by the CLR and PowerShell
+`Add-Type`. This test fixture does not install the SecureBoot cmdlets.
 
 ## Rerun with the same media
 
@@ -61,7 +64,7 @@ Use a new output path each time. This step uses only local files.
 
 ~~~sh
 /usr/bin/python3 tests/pe31_mok/run.py "$lab/pe31.img" "$lab/bootstrap/UefiSeven.cer" \
-  "$lab/mok" "$DVD" "$lab/run2" --shim "$lab/shim"
+  "$lab/mok" "$lab/run2" --shim "$lab/shim"
 ~~~
 
 To test a Windows signature, replace "$lab/mok" with the directory containing
@@ -101,9 +104,3 @@ cold.serial in order. The final success line confirms the cold start. A
 graphics warning alone does not determine the result. This test covers
 the installer and boot chain in OVMF. It leaves interactive PowerShell input,
 physical firmware and the full Windows 7 desktop outside its scope.
-
-The runtime is a test fixture assembled from five hash-checked WES packages
-and shfolder.dll from the DVD. The builder checks the complete file set and
-derives CLR registration from the package manifests. PowerShell 2.0 runs
-with the x64 CLR and private VC80 assemblies. No Microsoft binaries are
-stored in this repository. Hosted CI remains independent of the DVD.
