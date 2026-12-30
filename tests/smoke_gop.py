@@ -26,21 +26,53 @@ def qmp(vm, command, **args):
     raise RuntimeError("QEMU exited before replying")
 
 
-def screen(vm, ppm, matches):
+def screen(vm, ppm, matches, desktop=False):
     # A serial success marker alone also occurs on the stuck Windows logo.
     end = time.monotonic() + 45
     while time.monotonic() < end:
         qmp(vm, "screendump", filename=str(ppm))
-        text = subprocess.check_output(["tesseract", ppm, "stdout", "--psm", "6"],
-                                       timeout=10, text=True)
-        if matches(text.lower()):
+        if desktop:
+            # Enlarge the small WinPE system font for OCR only. Keep the raw screen as evidence.
+            gray = subprocess.check_output([shutil.which("magick") or "convert", ppm,
+                                            "-crop", "800x600+112+84", "-sample", "200%",
+                                            "-colorspace", "gray", "pgm:-"], timeout=10)
+            text = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "11"],
+                                           input=gray, timeout=10).decode()
+        else:
+            text = subprocess.check_output(["tesseract", ppm, "stdout", "--psm", "6"],
+                                           timeout=10, text=True)
+        if matches(" ".join(text.lower().split())):
             print(text, flush=True)
             return
         time.sleep(1)
-    raise RuntimeError(f"Expected console output did not appear. Last OCR output was {text!r}")
+    raise RuntimeError(f"Expected display output did not appear. Last OCR output was {text!r}")
 
 
-def exercise(vm, work):
+def press(vm, *keys):
+    qmp(vm, "send-key", keys=[{"type": "qcode", "data": k} for k in keys])
+    time.sleep(0.2)
+
+
+def notepad_test(vm, ppm):
+    def check(matches):
+        screen(vm, ppm, matches, desktop=True)
+
+    check(lambda s: "wpeinit returned" in s and "starting windows" not in s)
+    for key in (*"notepad", "ret"):
+        press(vm, key)
+    check(lambda s: "file edit format" in s and "hello winpe" not in s)
+    for key in "hello winpe":
+        press(vm, "spc" if key == " " else key)
+    check(lambda s: "hello winpe" in s)
+    press(vm, "alt", "tab")
+    check(lambda s: "wpeinit returned" in s and "hello winpe" not in s)
+    press(vm, "alt", "tab")
+    check(lambda s: "hello winpe" in s)
+    press(vm, "ctrl", "f")
+    check(lambda s: "hello winpe" in s and "direction" in s and "cancel" in s)
+
+
+def exercise(vm, work, notepad):
     if "QMP" not in json.loads(vm.stdout.readline()):
         raise RuntimeError("Missing QEMU greeting")
     qmp(vm, "qmp_capabilities")
@@ -62,10 +94,12 @@ def exercise(vm, work):
     if vector.partition(":")[2].split() != ["0x00"] * 4:
         raise RuntimeError(f"Expected an empty INT 10h vector. Got {vector!r}")
     print("INT 10h vector is zero at wpeinit", flush=True)
+    if notepad:
+        notepad_test(vm, ppm)
+        return
     screen(vm, ppm, lambda s: "system32>" in s and "6.1.7601" not in s and "starting windows" not in s)
     for key in ("v", "e", "r", "ret"):
-        qmp(vm, "send-key", keys=[{"type": "qcode", "data": key}])
-        time.sleep(0.25)
+        press(vm, key)
     screen(vm, ppm, lambda s: "system32>ver" in s and "microsoft windows" in s
            and "6.1.7601" in s and s.count("system32>") >= 2)
 
@@ -92,7 +126,7 @@ def run(args, work):
            "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "if=ide,format=raw,file=pe.img"]
     with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
         try:
-            exercise(vm, work)
+            exercise(vm, work, args.notepad)
         finally:
             if vm.poll() is None:
                 try:
@@ -108,17 +142,20 @@ def run(args, work):
                      "Launch: Found the Windows boot manager GUID"):
         if expected not in log:
             raise RuntimeError(f"Missing {expected!r} in UefiSeven log\n{log[-600:]}")
-    print("Secure Boot and interactive WinPE GOP console passed")
+    print("Secure Boot and WinPE GOP display passed")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("disk", type=Path, help="fresh create_pe31.py disk with --gop-console")
+    parser.add_argument("disk", type=Path, help="fresh create_pe31.py disk with a GOP helper")
     parser.add_argument("cert", type=Path, help="disposable UefiSeven signing certificate (DER)")
+    parser.add_argument("--notepad", action="store_true", help="test a --gop-desktop image with Notepad")
     parser.add_argument("--screenshot", type=Path, help="save the last QEMU screen to a new PPM file")
     args = parser.parse_args()
     if args.screenshot and args.screenshot.exists():
         parser.error("choose a new screenshot path")
+    if args.notepad and not (shutil.which("magick") or shutil.which("convert")):
+        parser.error("the Notepad screen test requires ImageMagick for OCR scaling")
     with tempfile.TemporaryDirectory() as tmp:
         run(args, Path(tmp).resolve())
 

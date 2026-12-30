@@ -1,4 +1,4 @@
-/* Mirror the visible part of an attached WinPE 3.1 console on QEMU standard VGA.
+/* Mirror an attached WinPE 3.1 console or its desktop on QEMU standard VGA.
  * Windows owns the console, keyboard and command execution. No input hooks.
  */
 #include <windows.h>
@@ -80,7 +80,91 @@ static BOOL present(PVOID block, const DWORD *pixels, BOOL first)
     return TRUE;
 }
 
-static void mirror(HANDLE console, PVOID block, HDC dc, DWORD *pixels)
+/* On this PE display a screen BitBlt reports success but returns almost no
+ * pixels. Let applications draw into our DIB in back-to-front window order. */
+typedef struct {
+    HWND items[128];
+    unsigned count;
+} Windows;
+
+static BOOL CALLBACK collect_window(HWND window, LPARAM param)
+{
+    Windows *windows = (Windows *)param;
+    if (IsWindowVisible(window) && !IsIconic(window)) {
+        if (windows->count == sizeof(windows->items) / sizeof(windows->items[0]))
+            return FALSE;
+        windows->items[windows->count++] = window;
+    }
+    return TRUE;
+}
+
+static BOOL paint_desktop(HDC dc, int width, int height)
+{
+    RECT bounds = {0, 0, width, height};
+    Windows windows = {0};
+    if (!FillRect(dc, &bounds, GetSysColorBrush(COLOR_DESKTOP)))
+        return FALSE;
+    /* PE may have no wallpaper, in which case the system color remains. */
+    PaintDesktop(dc);
+    EnumWindows(collect_window, (LPARAM)&windows);
+    while (windows.count) {
+        HWND window = windows.items[--windows.count];
+        RECT rect, visible;
+        if (!GetWindowRect(window, &rect) || !IntersectRect(&visible, &bounds, &rect))
+            continue;
+        int state = SaveDC(dc);
+        if (!state)
+            return FALSE;
+        /* PrintWindow is synchronous. Skip a window already failing to pump
+         * messages and cover its rectangle if the repaint request fails. */
+        BOOL painted = SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 150, NULL) &&
+                       IntersectClipRect(dc, visible.left, visible.top, visible.right, visible.bottom) != ERROR &&
+                       OffsetViewportOrgEx(dc, rect.left, rect.top, NULL) && PrintWindow(window, dc, 0);
+        if (!RestoreDC(dc, state))
+            return FALSE;
+        if (!painted)
+            FillRect(dc, &visible, GetSysColorBrush(COLOR_WINDOW));
+    }
+    return TRUE;
+}
+
+static void draw_cursor(HDC dc)
+{
+    CURSORINFO cursor = {0};
+    ICONINFO icon;
+    cursor.cbSize = sizeof(cursor);
+    if (!GetCursorInfo(&cursor) || cursor.flags != CURSOR_SHOWING ||
+        !GetIconInfo(cursor.hCursor, &icon))
+        return;
+    DrawIconEx(dc, cursor.ptScreenPos.x - (int)icon.xHotspot,
+               cursor.ptScreenPos.y - (int)icon.yHotspot,
+               cursor.hCursor, 0, 0, 0, NULL, DI_NORMAL);
+    if (icon.hbmMask) DeleteObject(icon.hbmMask);
+    if (icon.hbmColor) DeleteObject(icon.hbmColor);
+}
+
+static void mirror_desktop(PVOID block, HDC dc, DWORD *pixels)
+{
+    int width = GetSystemMetrics(SM_CXSCREEN), height = GetSystemMetrics(SM_CYSCREEN);
+    if (width <= 0 || width > WIDTH || height <= 0 || height > HEIGHT)
+        return;
+    int left = (WIDTH - width) / 2, top = (HEIGHT - height) / 2;
+    memset(pixels, 0, WIDTH * HEIGHT * sizeof(DWORD));
+    if (!SetViewportOrgEx(dc, left, top, NULL) || IntersectClipRect(dc, 0, 0, width, height) == ERROR)
+        return;
+    BOOL first = TRUE;
+    while (GetSystemMetrics(SM_CXSCREEN) == width && GetSystemMetrics(SM_CYSCREEN) == height) {
+        if (!paint_desktop(dc, width, height))
+            break;
+        draw_cursor(dc);
+        if (!GdiFlush() || !present(block, pixels, first))
+            break;
+        first = FALSE;
+        Sleep(100);
+    }
+}
+
+static void mirror_console(HANDLE console, PVOID block, HDC dc, DWORD *pixels)
 {
     TEXTMETRICW tm;
     if (!GetTextMetricsW(dc, &tm) || tm.tmAveCharWidth <= 0 ||
@@ -101,8 +185,11 @@ static void mirror(HANDLE console, PVOID block, HDC dc, DWORD *pixels)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    BOOL desktop = argc == 2 && !strcmp(argv[1], "--desktop");
+    if (argc != 1 && !desktop)
+        return 2;
     /* Ctrl+C belongs to cmd.exe and whichever command is running. */
     SetConsoleCtrlHandler(NULL, TRUE);
     HANDLE console = CreateFileW(L"CONOUT$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -124,11 +211,18 @@ int main(void)
     HDC dc = CreateCompatibleDC(NULL);
     void *pixels = NULL;
     HBITMAP dib = CreateDIBSection(dc, &bitmap, DIB_RGB_COLORS, &pixels, NULL, 0);
-    HFONT font = CreateFontW(-19, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                             FIXED_PITCH | FF_MODERN, L"Lucida Console");
-    if (dc && dib && pixels && font && SelectObject(dc, dib) && SelectObject(dc, font))
-        mirror(console, block, dc, pixels);
+    HFONT font = NULL;
+    if (dc && dib && pixels && SelectObject(dc, dib)) {
+        if (desktop) {
+            mirror_desktop(block, dc, pixels);
+        } else {
+            font = CreateFontW(-19, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                               FIXED_PITCH | FF_MODERN, L"Lucida Console");
+            if (font && SelectObject(dc, font))
+                mirror_console(console, block, dc, pixels);
+        }
+    }
     if (dc) DeleteDC(dc);
     if (font) DeleteObject(font);
     if (dib) DeleteObject(dib);

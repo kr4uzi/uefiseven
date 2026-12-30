@@ -1,12 +1,12 @@
-# WinPE 3.1 command prompt on a GOP framebuffer
+# WinPE 3.1 console and desktop on a GOP framebuffer
 
 **Disposable QEMU guests only.** This experiment targets the English WinPE
-3.1 x64 command prompt on Q35 with standard VGA and UEFI firmware without
+3.1 x64 desktop on Q35 with standard VGA and UEFI firmware without
 CSM. The normal builds and WinPE image leave this feature out.
 
 In the control run, Windows reached `wpeinit` and reported success on COM1
 while the screen still showed *Starting Windows*. The experimental build
-can draw the live console after Windows takes over the machine.
+can draw the console and other windows after Windows takes over the machine.
 
 ## How the display survives handoff
 
@@ -22,14 +22,27 @@ can draw the live console after Windows takes over the machine.
    The method accepts no address, cannot read pixels back and rejects
    other request sizes. See the [Microsoft ACPI WMI sample](https://github.com/microsoft/Windows-driver-samples/tree/main/wmi/wmiacpi).
 4. After `wpeinit`, `startnet.cmd` starts U7Console.exe in the existing
-   console. It reads the visible cells with `ReadConsoleOutputW`, renders
-   text into an offscreen GDI bitmap and sends changed scanlines. The
-   original shell and Windows keyboard handling stay in control.
+   console. It renders into an offscreen bitmap and sends changed scanlines.
+   Windows handles keyboard input, mouse movement and window focus.
 
-This is a monochrome mirror of one console, up to 80 columns and 32 rows.
-It cannot show Setup windows, the desktop, a crash screen or early boot
-errors. It requires the user-mode helper inside the WIM. There is no
-custom kernel driver, testsigning switch or change to `vga.sys`,
+## Choose a display mode
+
+- `--gop-console` reads the visible cells of one console with
+  `ReadConsoleOutputW` and draws up to 80 columns and 32 rows in monochrome.
+- `--gop-desktop` starts the same helper with `--desktop`. In the test VM
+  it centers the 800×600 desktop on the 1024×768 surface. Windows reports
+  success for a screen `BitBlt` here, but the result contains almost no
+  pixels. The helper collects up to 128 visible, non-minimized windows,
+  asks each to repaint through `PrintWindow` in stacking order, and draws
+  the mouse pointer at its Windows position.
+
+The desktop mode is a reconstruction of GDI windows. It can miss custom
+controls, overlays or accelerated content. An application that cannot
+repaint on request may appear blank. The helper skips windows that fail
+a responsiveness check, although a subsequent repaint can still block.
+Both modes need the user-mode helper
+inside the WIM, so they cannot show early boot errors or crash screens.
+There is no custom kernel driver, testsigning switch or change to `vga.sys`,
 `winload.efi` or `ntoskrnl.exe`.
 
 The method relies on the graphics address, mode and ownership staying
@@ -58,6 +71,24 @@ method in ACPICA's simulated memory. It runs in CI without Windows media.
 bash tests/test_gop.sh ../edk2
 out=../edk2/Build/WinPeGop
 bash tests/sign_efi.sh "$out/RELEASE_GCC5/X64/UefiSeven.efi" "$out/signed"
+```
+
+For the desktop test, install ImageMagick for OCR scaling and run the
+following in the same shell. The saved screenshot is the unscaled QEMU
+display. The test types `notepad` at the prompt, types into the editor,
+switches to the console and back with Alt+Tab, then opens Find with Ctrl+F.
+
+```sh
+python3 tests/create_pe31.py "$out/signed/UefiSeven.signed.efi" "$out/desktop.img" \
+    --gop-desktop "$out/U7Console.exe"
+python3 tests/smoke_gop.py "$out/desktop.img" "$out/signed/UefiSeven.cer" \
+    --notepad --screenshot "$out/notepad.ppm"
+```
+
+For the console-only test, use a separate image. This test types `ver`
+and checks for the Windows version and a second prompt.
+
+```sh
 python3 tests/create_pe31.py "$out/signed/UefiSeven.signed.efi" "$out/pe.img" \
     --gop-console "$out/U7Console.exe"
 python3 tests/smoke_gop.py "$out/pe.img" "$out/signed/UefiSeven.cer" \
@@ -69,6 +100,5 @@ disposable certificate only to a private copy of OVMF variables. Set
 `OVMF_DIR` if `OVMF_CODE_4M.secboot.fd` and `OVMF_VARS_4M.ms.fd` are outside
 `/usr/share/OVMF`. It uses a copy of the disk with networking off. QEMU
 receives no extra ACPI table. The firmware log must show `SecureBoot=1`
-and a successful SSDT install. The test checks COM1, reads the INT 10h
-vector, waits for a visible prompt, types `ver` through the virtual keyboard
-and reads the version and next prompt from the screen with OCR.
+and a successful SSDT install. Both tests check COM1 for a successful
+`wpeinit`, require an empty INT 10h vector and read the display with OCR.
