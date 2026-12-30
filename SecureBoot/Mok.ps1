@@ -114,3 +114,49 @@ function Copy-ShimFiles([string]$Folder, [hashtable]$Files) {
         }
     }
 }
+
+function Get-ShimPair([string]$Directory) {
+    # Extracted from the packages pinned in shim-packages.txt. Use the
+    # same pair for online and offline installs. Do not mix shim releases.
+    $hashes = @{
+        'shimx64.efi.signed' = 'e103c5d02657879f141b086ed703584d28bb9e2721b423333be085ee1b4d397b'
+        'mmx64.efi.signed' = '30ea13138310f0819c1d875fcf3a6cdce8a1607cfd7578053a2df894a41630ae'
+    }
+    $pair = @{}
+    foreach ($name in $hashes.Keys) {
+        $file = (Get-Item -LiteralPath (Join-Path $Directory $name)).FullName
+        $bytes = [IO.File]::ReadAllBytes($file)
+        if ((Get-DataSha256 $bytes) -ne $hashes[$name]) { throw "Unexpected SHA256 for $name." }
+        $pair[$name] = $bytes
+    }
+    return $pair
+}
+
+function Get-ShimFiles([string]$Directory, [string]$ImagePath, $Certificate) {
+    $image = (Get-Item -LiteralPath $ImagePath).FullName
+    $data = [IO.File]::ReadAllBytes($image)
+    $pe = [BitConverter]::ToUInt32($data, 0x3c)
+    if ($pe -gt $data.Length - 264 -or [BitConverter]::ToUInt32($data, $pe) -ne 0x4550 -or
+        [BitConverter]::ToUInt16($data, $pe + 4) -ne 0x8664 -or
+        [BitConverter]::ToUInt16($data, $pe + 24 + 68) -ne 10) { throw 'Expected an X64 EFI application.' }
+    $sections = [BitConverter]::ToUInt16($data, $pe + 6)
+    $start = $pe + 24 + [BitConverter]::ToUInt16($data, $pe + 20)
+    $sbat = $false
+    for ($i = $start; $i -lt $start + 40 * $sections; $i += 40) {
+        if ($i + 40 -gt $data.Length) { throw 'Truncated PE section table.' }
+        if ([Text.Encoding]::ASCII.GetString($data, $i, 8).TrimEnd([char]0) -eq '.sbat') { $sbat = $true }
+    }
+    if (!$sbat) { throw 'Missing .sbat. Rebuild with build_uefiseven.sh before signing.' }
+    $sig = Get-AuthenticodeSignature -FilePath ([Management.Automation.WildcardPattern]::Escape($image))
+    if ($sig.SignerCertificate.Thumbprint -ne $Certificate.Thumbprint -or $sig.Status -eq 'HashMismatch' -or
+        (Get-DataSha256 $data) -ne (Get-DataSha256 ([IO.File]::ReadAllBytes($image)))) {
+        throw 'Expected UefiSeven signed by the selected certificate.'
+    }
+    $pair = Get-ShimPair $Directory
+    return @{
+        'shimx64.efi' = $pair['shimx64.efi.signed']
+        'mmx64.efi' = $pair['mmx64.efi.signed']
+        'grubx64.efi' = $data
+        'UefiSeven.cer' = $Certificate.RawData
+    }
+}

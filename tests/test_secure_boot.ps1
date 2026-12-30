@@ -116,6 +116,32 @@ try {
         & $prepare -DriveLetter $drive
         if ((Get-FileHash "$temp\UefiSeven.cer").Hash -ne (Get-FileHash $cer).Hash) { throw 'Incorrect USB copy' }
         Expect-Failure 'different certificate' { & $prepare -DriveLetter $drive -CertificatePath $kekFile }
+
+        # Exercise the real package verifier, signed image and staging command.
+        # The PSDrive is the only partition visible to the staging test.
+        $request = Join-Path $tools 'Request-UefiSevenMok.ps1'
+        $getShim = Join-Path $tools 'Get-UefiSevenShim.ps1'
+        $line = Get-Content "$tools\shim-packages.txt" | Select-Object -First 1
+        $package = Join-Path $temp ([IO.Path]::GetFileName(($line -split '  ')[1]))
+        [IO.File]::WriteAllBytes($package, [byte[]]@(1,2,3))
+        Expect-Failure 'package SHA256' { & $getShim -PackageDirectory $temp }
+        & $getShim
+        $null = New-Item -ItemType Directory -Path "$temp\EFI\Microsoft\Boot" -Force
+        $manager = "$temp\EFI\Microsoft\Boot\bootmgfw.efi"
+        [IO.File]::WriteAllBytes($manager, [byte[]]@(5,6))
+        $argsMok = @{ DriveLetter = $drive; StageOnly = $true; Confirm = $false }
+        Expect-Failure 'selected certificate' { & $request @argsMok -CertificatePath $kekFile }
+        & $request @argsMok -WhatIf
+        if (Test-Path "$temp\EFI\UefiSeven\shimx64.efi") { throw 'WhatIf staged shim' }
+        & $request @argsMok
+        & $request @argsMok
+        if ((Get-FileHash "$temp\EFI\UefiSeven\grubx64.efi").Hash -cne (Get-FileHash $signed).Hash -or
+            (Get-FileHash "$temp\EFI\UefiSeven\shimx64.efi").Hash -cne (Get-FileHash .\shim\shimx64.efi.signed).Hash -or
+            (Get-FileHash "$temp\EFI\UefiSeven\mmx64.efi").Hash -cne (Get-FileHash .\shim\mmx64.efi.signed).Hash -or
+            (Get-FileHash "$temp\EFI\UefiSeven\UefiSeven.cer").Hash -cne (Get-FileHash $cer).Hash -or
+            [IO.File]::ReadAllBytes($manager)[0] -ne 5) { throw 'Incorrect MOK staging' }
+        [IO.File]::WriteAllBytes("$dir\shim\mmx64.efi.signed", [byte[]]@(0))
+        Expect-Failure 'Unexpected SHA256' { & $request @argsMok }
     } finally {
         Remove-PSDrive -Name $drive
     }

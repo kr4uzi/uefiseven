@@ -42,6 +42,13 @@ certutil.exe -hashfile .\UefiSeven.cer SHA256
 
 Choose **one** enrollment method.
 
+### Microsoft-signed shim and MOK (no USB)
+
+Follow [the internal ESP and next-boot enrollment guide](MOK.md). Windows stages
+the signed files and queues an enrollment request. You approve the certificate
+in MokManager. This route keeps the original Windows files in place and uses
+shim on every boot. Skip the direct db instructions below.
+
 ### Firmware menu (typical OEM machine)
 
 Use a FAT32 filesystem the firmware can read. Replace `E` with its drive letter.
@@ -102,13 +109,13 @@ reports an error or drops entries, review recovery options before restarting.
 
 ## 3. Verify and install
 
-On Windows 7 check the certificate and Secure Boot state in firmware setup.
-On a target with the SecureBoot module, run these elevated checks. Both should
-return `True` before deployment. The first checks membership only.
+From an elevated prompt, check for the certificate in db. Windows 7 uses
+the native firmware read API. A result of `True` checks membership only.
+Verify Secure Boot is enabled separately in setup, or with
+`Confirm-SecureBootUEFI` on a system with the SecureBoot module.
 
 ```powershell
 .\SecureBoot\Install-UefiSevenKey.ps1 -CheckOnly
-Confirm-SecureBootUEFI
 ```
 
 Use `UefiSeven.signed.efi` for the two UefiSeven copies in the

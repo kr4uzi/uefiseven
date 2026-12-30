@@ -12,9 +12,11 @@ Int10h handler comes with a macro, when enabled before compiling, that will enab
 
 ## Secure Boot
 
-To use your own signing certificate, follow the [Windows PowerShell steps](SecureBoot/README.md)
-before installing either copy. They cover signing, staging a public certificate
-for firmware setup, authorized enrollment and checking the firmware database.
+Use the [Windows PowerShell signing steps](SecureBoot/README.md) to create a
+local signing key and sign UefiSeven. For an existing x64 installation the
+[shim and MOK route](SecureBoot/MOK.md) stages files on the internal EFI
+partition and requests owner approval at the next boot. It keeps the Windows
+files in place. The replacement instructions below apply to direct boot only.
 
 ## Installing Windows 7 x64
 

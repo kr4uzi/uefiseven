@@ -109,6 +109,14 @@ jobs:
           sbverify --list shim/mmx64.efi.signed
           bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
             test-images/UefiSeven.cer test-images/UefiSeven.efi shim
+      - name: Verify shim when only the Microsoft UEFI CA 2023 is present
+        run: |
+          curl --retry 3 -fsSL -o ms2023.der \
+            https://raw.githubusercontent.com/microsoft/secureboot_objects/main/PreSignedObjects/DB/Certificates/microsoft%20uefi%20ca%202023.der
+          echo 'f6124e34125bee3fe6d79a574eaa7b91c0e7bd9d929c1a321178efd611dad901  ms2023.der' | sha256sum -c -
+          openssl x509 -inform DER -in ms2023.der -out ms2023.pem
+          SHIM_TEST_CA=ms2023.pem bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
+            test-images/UefiSeven.cer test-images/UefiSeven.efi shim
       - name: Check that MokManager consumes a pending request without silently enrolling it
         run: |
           bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \

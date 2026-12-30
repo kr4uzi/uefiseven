@@ -49,7 +49,14 @@ if [[ $# -ge 4 ]]; then
         trust=(--add-db "$guid" "$tmp/db.pem")
         mcopy -i "$disk" "$4" "$dir/BOOTX64.ORIGINAL.EFI"
     fi
-    virt-fw-vars -i /usr/share/OVMF/OVMF_VARS_4M.ms.fd -o "$tmp/vars.fd" \
+    base=/usr/share/OVMF/OVMF_VARS_4M.ms.fd
+    if [[ -n "${SHIM_TEST_CA:-}" && $# == 5 ]]; then
+        # Start from an empty test store. Use a disposable platform owner
+        # and the 2023 third-party CA as the only Microsoft trust anchor.
+        base=/usr/share/OVMF/OVMF_VARS_4M.fd
+        trust+=(--enroll-generate "UefiSeven CI" --no-microsoft --add-db "$guid" "$SHIM_TEST_CA")
+    fi
+    virt-fw-vars -i "$base" -o "$tmp/vars.fd" \
         "${trust[@]}" --secure-boot
     expected='(Security Violation|Access Denied)'
 else
