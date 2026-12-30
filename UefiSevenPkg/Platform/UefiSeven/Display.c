@@ -57,7 +57,8 @@ InitializeDisplay (
   if (EFI_ERROR (Status)) {
     Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&mDisplayInfo.GOP);
   }
-  if (!EFI_ERROR (Status)) {
+  if (!EFI_ERROR (Status) && (mDisplayInfo.GOP != NULL) &&
+      (mDisplayInfo.GOP->Mode != NULL) && (mDisplayInfo.GOP->Mode->Info != NULL)) {
     PrintDebug (L"Found a GOP display adapter\n");
 
     mDisplayInfo.HorizontalResolution  = mDisplayInfo.GOP->Mode->Info->HorizontalResolution;
@@ -233,12 +234,13 @@ SwitchVideoMode (
   IN UINTN  Height
   )
 {
-  EFI_STATUS                              Status = EFI_DEVICE_ERROR;
+  EFI_STATUS                              Status;
+  EFI_STATUS                              Result = EFI_UNSUPPORTED;
   UINT32                                  MaxMode;
   UINT32                                  i;
   EFI_GRAPHICS_OUTPUT_MODE_INFORMATION    *ModeInfo;
   UINTN                                   SizeOfInfo;
-  BOOLEAN                                 MatchFound = FALSE;
+  BOOLEAN                                 Match;
 
   if ((Width == 0) || (Height == 0)) {
     return EFI_INVALID_PARAMETER;
@@ -258,26 +260,26 @@ SwitchVideoMode (
   MaxMode = mDisplayInfo.GOP->Mode->MaxMode;
   for (i = 0; i < MaxMode; i++) {
     Status = mDisplayInfo.GOP->QueryMode (mDisplayInfo.GOP, i, &SizeOfInfo, &ModeInfo);
-    if (!EFI_ERROR (Status)) {
-      if ((ModeInfo->HorizontalResolution == Width)
-        && (ModeInfo->VerticalResolution == Height)
-        )
-      {
-        if ((ModeInfo->PixelFormat == PixelBlueGreenRedReserved8BitPerColor)
-          || (ModeInfo->PixelFormat == PixelRedGreenBlueReserved8BitPerColor)
-          )
-        {
-          MatchFound = TRUE;
-          Status = mDisplayInfo.GOP->SetMode (mDisplayInfo.GOP, i);
-          if (EFI_ERROR (Status)) {
-            PrintError (L"Failed to switch to Mode %u with desired %ux%u resolution.\n", i, Width, Height);
-          } else {
-            PrintDebug (L"Set mode %u with desired %ux%u resolution.\n", i, Width, Height);
-            break;
-          }
-        }
-      }
+    if (EFI_ERROR (Status) || (ModeInfo == NULL)) {
+      continue;
     }
+    Match = (SizeOfInfo >= sizeof (*ModeInfo)) &&
+            (ModeInfo->HorizontalResolution == Width) &&
+            (ModeInfo->VerticalResolution == Height) &&
+            ((ModeInfo->PixelFormat == PixelBlueGreenRedReserved8BitPerColor) ||
+             (ModeInfo->PixelFormat == PixelRedGreenBlueReserved8BitPerColor));
+    FreePool (ModeInfo);
+    if (!Match) {
+      continue;
+    }
+
+    // Later successful queries must not mask a SetMode failure.
+    Result = mDisplayInfo.GOP->SetMode (mDisplayInfo.GOP, i);
+    if (!EFI_ERROR (Result)) {
+      PrintDebug (L"Set mode %u with desired %ux%u resolution.\n", i, Width, Height);
+      break;
+    }
+    PrintError (L"Failed to switch to mode %u (%r).\n", i, Result);
   }
 
   // Refresh mDisplayInfo
@@ -290,11 +292,40 @@ SwitchVideoMode (
 
   gST->ConOut->ClearScreen (gST->ConOut);
 
-  if (!MatchFound) {
+  if (Result == EFI_UNSUPPORTED) {
     PrintError (L"Resolution %ux%u not supported.\n", Width, Height);
   }
 
-  return Status;
+  return Result;
+}
+
+
+/** Check the actual active surface before narrowing it to VBE fields. **/
+BOOLEAN
+CanDescribeVbeMode (
+  IN UINTN Width,
+  IN UINTN Height
+  )
+{
+  UINT32 Pitch;
+  UINT32 Bytes;
+
+  if ((Width == 0) || (Height == 0) || (mDisplayInfo.Protocol != GOP) ||
+      ((mDisplayInfo.PixelFormat != PixelBlueGreenRedReserved8BitPerColor) &&
+       (mDisplayInfo.PixelFormat != PixelRedGreenBlueReserved8BitPerColor)) ||
+      (mDisplayInfo.HorizontalResolution < Width) || (mDisplayInfo.VerticalResolution < Height) ||
+      (mDisplayInfo.PixelsPerScanLine < mDisplayInfo.HorizontalResolution) ||
+      (mDisplayInfo.PixelsPerScanLine > MAX_UINT16 / 4) ||
+      (mDisplayInfo.VerticalResolution > MAX_UINT16)) {
+    return FALSE;
+  }
+
+  // Both factors fit in 16 bits. VBE has a 32-bit physical framebuffer.
+  Pitch = mDisplayInfo.PixelsPerScanLine * 4;
+  Bytes = Pitch * mDisplayInfo.VerticalResolution;
+  return (mDisplayInfo.FrameBufferBase != 0) &&
+         (mDisplayInfo.FrameBufferBase <= MAX_UINT32 - (Bytes - 1)) &&
+         (mDisplayInfo.FrameBufferSize >= Bytes);
 }
 
 
@@ -304,47 +335,15 @@ ForceVideoModeHack (
   IN UINTN  Height
   )
 {
-  EFI_STATUS    Status = EFI_DEVICE_ERROR;
-  UINT32        OrigPixelsPerScanLine;
-  UINT32        NewHorizontalResolution;
-  UINT32        NewVerticalResolution;
-  UINT32        NewPixelsPerScanLine;
-  UINT32        NewFrameBufferSize;
-  UINT32        ScanlineScale = 1;
-
-  if ((Width == 0) || (Height == 0)) {
-    return EFI_INVALID_PARAMETER;
-  }
-
-  if (EFI_ERROR (EnsureDisplayAvailable ())) {
-    PrintDebug (L"No display adapters found, unable to switch video mode.\n");
-    return EFI_DEVICE_ERROR;
-  }
-
-  if (mDisplayInfo.Protocol != GOP) {
-    PrintError (L"Video mode switching is not supported on UGA display adapters.\n");
+  if (EFI_ERROR (EnsureDisplayAvailable ()) || !CanDescribeVbeMode (Width, Height)) {
     return EFI_UNSUPPORTED;
   }
 
-  // Save old settings
-  OrigPixelsPerScanLine     = mDisplayInfo.GOP->Mode->Info->PixelsPerScanLine;
-
-  NewHorizontalResolution   = (UINT32)Width;
-  NewVerticalResolution     = (UINT32)Height;
-
-  while ((OrigPixelsPerScanLine * ScanlineScale) < Width) {
-    ScanlineScale++;
-  }
-
-  NewPixelsPerScanLine      = OrigPixelsPerScanLine * ScanlineScale; // Should be bigger than HorizontalResolution
-  NewFrameBufferSize        = NewPixelsPerScanLine * NewVerticalResolution * 4; // PixelsPerScanLine * VerticalResolution * 4
-
-  mDisplayInfo.GOP->Mode->Info->HorizontalResolution = NewHorizontalResolution;
-  mDisplayInfo.GOP->Mode->Info->VerticalResolution   = NewVerticalResolution;
-  //mDisplayInfo.GOP->Mode->Info->PixelFormat = 1;
-  mDisplayInfo.GOP->Mode->Info->PixelsPerScanLine    = NewPixelsPerScanLine;
-
-  mDisplayInfo.GOP->Mode->FrameBufferSize = NewFrameBufferSize;
+  // Preserve the existing fallback only where the requested view fits.
+  // Multiplying a zero scanline length used to spin here forever.
+  mDisplayInfo.GOP->Mode->Info->HorizontalResolution = (UINT32)Width;
+  mDisplayInfo.GOP->Mode->Info->VerticalResolution   = (UINT32)Height;
+  mDisplayInfo.GOP->Mode->FrameBufferSize = mDisplayInfo.PixelsPerScanLine * Height * 4;
 
   // Refresh mDisplayInfo
   mDisplayInfo.HorizontalResolution  = mDisplayInfo.GOP->Mode->Info->HorizontalResolution;
@@ -356,7 +355,7 @@ ForceVideoModeHack (
 
   gST->ConOut->ClearScreen (gST->ConOut);
 
-  return Status;
+  return EFI_SUCCESS;
 }
 
 
@@ -395,8 +394,11 @@ PrintVideoInfo (
     PrintDebug (L"Available modes (MaxMode = %u):\n", MaxMode);
     for (i = 0; i < MaxMode; i++) {
       Status = mDisplayInfo.GOP->QueryMode (mDisplayInfo.GOP, i, &SizeOfInfo, &ModeInfo);
-      if (!EFI_ERROR (Status)) {
-        PrintDebug (L"  Mode%u: %ux%u\n", i, ModeInfo->HorizontalResolution, ModeInfo->VerticalResolution);
+      if (!EFI_ERROR (Status) && (ModeInfo != NULL)) {
+        if (SizeOfInfo >= sizeof (*ModeInfo)) {
+          PrintDebug (L"  Mode%u: %ux%u\n", i, ModeInfo->HorizontalResolution, ModeInfo->VerticalResolution);
+        }
+        FreePool (ModeInfo);
       }
     }
   }

@@ -120,6 +120,12 @@ SwitchVideoMode (
   IN UINTN  Height
   );
 
+BOOLEAN
+CanDescribeVbeMode (
+  IN UINTN Width,
+  IN UINTN Height
+  );
+
 EFI_STATUS
 ForceVideoModeHack (
   IN UINTN  Width,

@@ -4,8 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Filesystem.h"
+#include "Display.h"
 #include "Util.h"
 
+EFI_SYSTEM_TABLE *gST;
+EFI_GUID gEfiGraphicsOutputProtocolGuid;
+EFI_GUID gEfiUgaDrawProtocolGuid;
+DISPLAY_INFO mDisplayInfo;
 EFI_GUID gEfiFileInfoGuid;
 EFI_GUID gEfiLoadedImageProtocolGuid;
 EFI_GUID gBcdWindowsBootmgrGuid = { .Data1 = 0x9dea862c };
@@ -18,6 +23,7 @@ EFI_BOOT_SERVICES *gBS = &services;
 VOID *EFIAPI AllocatePool(UINTN size) { return malloc(size); }
 VOID *EFIAPI AllocateZeroPool(UINTN size) { return calloc(1, size); }
 VOID EFIAPI FreePool(VOID *p) { free(p); }
+VOID *EFIAPI ZeroMem(VOID *dst, UINTN n) { return memset(dst, 0, n); }
 VOID *EFIAPI CopyMem(VOID *dst, CONST VOID *src, UINTN n) { return memcpy(dst, src, n); }
 UINTN EFIAPI AsciiStrLen(CONST CHAR8 *p) { return strlen(p); }
 UINTN EFIAPI StrLen(CONST CHAR16 *p) {
@@ -189,10 +195,75 @@ static void test_launch(void) {
   assert(starts == 1);
 }
 
+static EFI_GRAPHICS_OUTPUT_MODE_INFORMATION modes[2];
+static EFI_STATUS set_status;
+static UINTN mode_changes;
+
+static EFI_STATUS EFIAPI query_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, UINT32 mode,
+                                    UINTN *size, EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **out) {
+  assert(mode < 2);
+  *size = sizeof(modes[0]);
+  *out = AllocatePool(*size);
+  **out = modes[mode];
+  return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI set_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, UINT32 mode) {
+  mode_changes++;
+  if (!EFI_ERROR(set_status)) gop->Mode->Info = &modes[mode];
+  return set_status;
+}
+static EFI_STATUS EFIAPI clear_screen(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *console) {
+  return EFI_SUCCESS;
+}
+
+static void test_video(void) {
+  EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE active = {
+    .MaxMode = 2, .Info = &modes[1], .FrameBufferBase = 0x80000000, .FrameBufferSize = 1920 * 1080 * 4
+  };
+  EFI_GRAPHICS_OUTPUT_PROTOCOL gop = { .Mode = &active, .QueryMode = query_mode, .SetMode = set_mode };
+  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL console = { .ClearScreen = clear_screen };
+  EFI_SYSTEM_TABLE system = { .ConOut = &console };
+  gST = &system;
+  mDisplayInfo = (DISPLAY_INFO){ .Initialized = TRUE, .AdapterFound = TRUE, .Protocol = GOP, .GOP = &gop };
+  modes[0] = (EFI_GRAPHICS_OUTPUT_MODE_INFORMATION){
+      .HorizontalResolution = 1024, .VerticalResolution = 768, .PixelsPerScanLine = 1024
+  };
+  modes[1] = (EFI_GRAPHICS_OUTPUT_MODE_INFORMATION){
+      .HorizontalResolution = 1920, .VerticalResolution = 1080, .PixelsPerScanLine = 1920
+  };
+  assert(SwitchVideoMode(123, 123) == EFI_UNSUPPORTED && mode_changes == 0);
+  set_status = EFI_DEVICE_ERROR;
+  assert(SwitchVideoMode(1024, 768) == EFI_DEVICE_ERROR && mode_changes == 1);
+  assert(CanDescribeVbeMode(1024, 768));
+  assert(!CanDescribeVbeMode(1920, 1200));
+  set_status = EFI_SUCCESS;
+  assert(SwitchVideoMode(1024, 768) == EFI_SUCCESS && mode_changes == 2);
+  PrintVideoInfo(); // The sanitizer also checks all QueryMode allocations here.
+  mDisplayInfo.FrameBufferSize = 1024 * 768 * 4;
+  mDisplayInfo.FrameBufferBase = 0x100000000ULL - mDisplayInfo.FrameBufferSize;
+  assert(CanDescribeVbeMode(1024, 768));
+  mDisplayInfo.FrameBufferBase++;
+  assert(!CanDescribeVbeMode(1024, 768));
+  mDisplayInfo.FrameBufferBase = 0x80000000;
+  mDisplayInfo.FrameBufferSize--;
+  assert(!CanDescribeVbeMode(1024, 768));
+  mDisplayInfo.FrameBufferSize++;
+  mDisplayInfo.PixelFormat = PixelBltOnly;
+  assert(!CanDescribeVbeMode(1024, 768));
+  mDisplayInfo.PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
+  mDisplayInfo.PixelsPerScanLine = 0;
+  assert(ForceVideoModeHack(1024, 768) == EFI_UNSUPPORTED);
+  mDisplayInfo.PixelsPerScanLine = 16384;
+  assert(!CanDescribeVbeMode(1024, 768));
+  mDisplayInfo = (DISPLAY_INFO){0};
+  gST = NULL;
+}
+
 int main(void) {
   test_paths();
   test_files();
   test_launch();
-  puts("Passed file paths, reads, logging and EFI image policy checks.");
+  test_video();
+  puts("Passed file, logging, image policy, GOP mode and framebuffer checks.");
   return 0;
 }

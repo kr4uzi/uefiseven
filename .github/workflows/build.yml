@@ -39,4 +39,10 @@ jobs:
         if: matrix.arch == 'X64'
         run: |
           sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86
-          bash uefiseven/tests/smoke_ovmf.sh edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi
+          image=edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi
+          result=0
+          for machine in q35 pc; do
+            echo "Testing $machine"
+            bash uefiseven/tests/smoke_ovmf.sh "$image" "$machine" || result=1
+          done
+          exit "$result"

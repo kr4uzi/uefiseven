@@ -15,7 +15,7 @@ mcopy -i "$disk" "$tmp/UefiSeven.ini" ::/EFI/BOOT/
 cp /usr/share/OVMF/OVMF_VARS_4M.fd "$tmp/vars.fd"
 status=0
 timeout --kill-after=5 25 qemu-system-x86_64 \
-    -machine q35,accel=tcg -m 512 -nodefaults -no-reboot -nic none \
+    -machine "${2:-q35},accel=tcg" -m 512 -nodefaults -no-reboot -nic none \
     -display none -serial "file:$tmp/serial" -device VGA \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive "if=pflash,format=raw,file=$tmp/vars.fd" \

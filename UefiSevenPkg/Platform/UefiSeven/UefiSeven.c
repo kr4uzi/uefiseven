@@ -80,10 +80,16 @@ ShimVesaInformation (
     return EFI_NOT_FOUND;
   }
 
+  if (!CanDescribeVbeMode (1024, 768)) {
+    return EFI_UNSUPPORTED;
+  }
+
   //
   // VESA general information.
   //
+  // The assembly reserves these two blocks with NOPs, not zeroes.
   VbeInfoFull = (VBE_INFO *)(UINTN)StartAddress;
+  ZeroMem (VbeInfoFull, sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO));
   VbeInfo   = &VbeInfoFull->Base;
   BufferPtr = VbeInfoFull->Buffer;
   CopyMem (VbeInfo->Signature, "VESA", 4);
@@ -97,7 +103,7 @@ ShimVesaInformation (
   BufferPtr += 2;
   *(UINT16 *)BufferPtr = 0xFFFF;   // mode list terminator
   BufferPtr += 2;
-  VbeInfo->VideoMem64K                  = (UINT16)((mDisplayInfo.FrameBufferSize + 65535) / 65536);
+  VbeInfo->VideoMem64K                  = (UINT16)MIN (((UINT64)mDisplayInfo.FrameBufferSize - 1) / 65536 + 1, MAX_UINT16);
   VbeInfo->OemSoftwareVersion           = 0x0000;
   VbeInfo->VendorNameAddress            = (UINT32)StartAddress << 12 | (UINT16)(UINTN)BufferPtr;
   CopyMem (BufferPtr, VENDOR_NAME, sizeof (VENDOR_NAME));
@@ -146,6 +152,7 @@ ShimVesaInformation (
   VbeModeInfo->BankSizeKB               = 0;      // disable memory banking
   VbeModeInfo->LfbAddress               = (UINT32)FrameBufferBaseWithOffset;            // 32-bit physical address
   VbeModeInfo->BytesPerScanLineLinear   = (UINT16)mDisplayInfo.PixelsPerScanLine * 4;   // logical bytes in linear modes
+  VbeModeInfo->BytesPerScanLine         = VbeModeInfo->BytesPerScanLineLinear;
   VbeModeInfo->NumImagePagesLessOne     = 0;      // disable image paging
   VbeModeInfo->NumImagesLessOneLinear   = 0;      // disable image paging
   VbeModeInfo->WindowPositioningAddress = 0x0;    // force windowing to Function 5h
@@ -388,7 +395,8 @@ CanWriteAtAddress (
   volatile UINT8  *TestPtr;
   UINT8           OldValue;
   UINT8           Probe;
-  BOOLEAN         CanWrite;
+  UINT8           ReadBack;
+  UINT8           Restored;
 
   if ((Address == 0) || (Address > MAX_UINTN)) {
     return FALSE;
@@ -400,9 +408,12 @@ CanWriteAtAddress (
   OldValue = *TestPtr;
   Probe = (UINT8)(OldValue ^ 1);
   *TestPtr = Probe;
-  CanWrite = (*TestPtr == Probe);
+  ReadBack = *TestPtr;
   *TestPtr = OldValue;
-  return CanWrite && (*TestPtr == OldValue);
+  Restored = *TestPtr;
+  PrintDebug (L"Video region %Lx: wrote %02x, read %02x, restored %a\n",
+    Address, Probe, ReadBack, (Restored == OldValue) ? "yes" : "no");
+  return (ReadBack == Probe) && (Restored == OldValue);
 }
 
 
@@ -809,6 +820,11 @@ UefiMain (
     PrintVideoInfo ();
   }
 
+  if (!CanDescribeVbeMode (1024, 768)) {
+    PrintError (L"No usable 1024x768 linear framebuffer for VBE. Skipping the video shim.\n");
+    goto Exit;
+  }
+
   if (!MatchCurrentResolution (1024, 768)) {
     PrintError (L"Current display does not seem to support changing to 1024x768 resolution\n");
     PrintError (L"which is the minimum requirement of Windows 7.\n");
@@ -818,7 +834,9 @@ UefiMain (
     if (!mSkipErrors) {
       WaitForEnter (FALSE);
     }
-    ForceVideoModeHack (1024, 768);
+    if (EFI_ERROR (ForceVideoModeHack (1024, 768))) {
+      goto Exit;
+    }
   }
 
   //
@@ -877,6 +895,14 @@ UefiMain (
   if (EFI_ERROR (Status)) {
     PrintDebug (L"Unable to lock VGA ROM memory at %Lx but this is not essential\n",
       VGA_ROM_ADDRESS);
+  }
+
+  // A readable opcode is not sufficient evidence that the whole handler
+  // is present. Leave the interrupt vector alone on a failed readback.
+  if (CompareMem ((VOID *)(UINTN)Int10hHandlerAddress, INT10H_HANDLER + NewInt10hHandlerEntry.Offset,
+                  sizeof (INT10H_HANDLER) - NewInt10hHandlerEntry.Offset) != 0) {
+    PrintError (L"Int10h handler readback failed, leaving vector unchanged\n");
+    goto Exit;
   }
 
   //
