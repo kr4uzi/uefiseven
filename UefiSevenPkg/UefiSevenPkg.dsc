@@ -47,4 +47,6 @@
   MSFT:RELEASE_*_*_CC_FLAGS  = /D MDEPKG_NDEBUG $(UEFISEVENPKG_BUILD_OPTIONS_GEN)
   XCODE:RELEASE_*_*_CC_FLAGS = -Wno-varargs -flto -D MDEPKG_NDEBUG $(UEFISEVENPKG_BUILD_OPTIONS_GEN)
   XCODE:DEBUG_*_*_CC_FLAGS   = -Wno-varargs $(UEFISEVENPKG_BUILD_OPTIONS_GEN)
+  # Shim sets memory permissions on whole pages for each X64 PE section.
+  GCC:*_GCC5_X64_DLINK_FLAGS = -z common-page-size=0x1000
   RELEASE_*_*_GENFW_FLAGS    = --zero

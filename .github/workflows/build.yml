@@ -2,6 +2,11 @@ name: Build UefiSeven
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      winpe31:
+        description: 'Test direct trust and the UefiSeven installer in WinPE 3.1 (about 581 MiB from Microsoft)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,3 +51,94 @@ jobs:
             bash uefiseven/tests/smoke_ovmf.sh "$image" "$machine" || result=1
           done
           exit "$result"
+      - name: Pass the unsigned X64 build to the signing test
+        if: matrix.arch == 'X64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-efi
+          path: edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi
+          if-no-files-found: error
+          retention-days: 1
+
+  signing:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-efi
+          path: test-images
+      - name: Sign with a temporary Windows key and simulate firmware writes
+        working-directory: test-images
+        shell: powershell
+        run: ..\tests\test_secure_boot.ps1 -ImagePath .\UefiSeven.efi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: disposable-secure-boot-test
+          path: |
+            test-images/UefiSeven.efi
+            test-images/UefiSeven.signed.efi
+            test-images/UefiSeven.cer
+            test-images/pending.json
+          if-no-files-found: error
+          retention-days: 1
+
+  secure-boot:
+    needs: signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.winpe31 && 60 || 10 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: disposable-secure-boot-test
+          path: test-images
+      - name: Reject the unenrolled signer, then trust it and reject an unsigned child
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86 python3-virt-firmware openssl sbsigntool
+          bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
+            test-images/UefiSeven.cer test-images/UefiSeven.efi
+      - name: Sign and verify a disposable Ubuntu build
+        run: bash tests/sign_efi.sh test-images/UefiSeven.efi linux-test
+      - name: Boot Debian shim with a disposable MOK and reject an unsigned child
+        run: |
+          bash SecureBoot/get-shim.sh
+          sbverify --list shim/shimx64.efi.signed | tee shim-signatures.txt
+          grep -F 'Microsoft Corporation UEFI CA 2011' shim-signatures.txt
+          grep -F 'Microsoft UEFI CA 2023' shim-signatures.txt
+          sbverify --list shim/mmx64.efi.signed
+          bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
+            test-images/UefiSeven.cer test-images/UefiSeven.efi shim
+      - name: Verify shim when only the Microsoft UEFI CA 2023 is present
+        run: |
+          curl --retry 3 -fsSL -o ms2023.der \
+            https://raw.githubusercontent.com/microsoft/secureboot_objects/main/PreSignedObjects/DB/Certificates/microsoft%20uefi%20ca%202023.der
+          echo 'f6124e34125bee3fe6d79a574eaa7b91c0e7bd9d929c1a321178efd611dad901  ms2023.der' | sha256sum -c -
+          openssl x509 -inform DER -in ms2023.der -out ms2023.pem
+          SHIM_TEST_CA=ms2023.pem bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
+            test-images/UefiSeven.cer test-images/UefiSeven.efi shim
+      - name: Check that MokManager consumes a pending request without silently enrolling it
+        run: |
+          bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
+            test-images/UefiSeven.cer test-images/UefiSeven.efi shim \
+            test-images/pending.json
+      - name: Build WinPE 3.1 and test direct boot with and without Windows PCA 2011
+        if: inputs.winpe31
+        run: |
+          sudo apt-get install -y --no-install-recommends cabextract wimtools python3-hivex gcc-mingw-w64-x86-64
+          rustup toolchain install 1.99.0 --profile minimal
+          cargo +1.99.0 install ms-delta --version 0.1.0 --locked --features cli
+          python3 tests/create_pe31.py linux-test/UefiSeven.signed.efi pe31.img --powershell
+          bash tests/smoke_pe31.sh pe31.img linux-test/UefiSeven.cer
+      - name: Install the Windows-signed EFI from local WinPE and verify MOK enrollment and cold boot
+        if: inputs.winpe31
+        run: |
+          # Only the bootstrap signer goes into db. The Windows signer must be enrolled through MokManager.
+          /usr/bin/python3 tests/pe31_mok/run.py pe31.img linux-test/UefiSeven.cer test-images "$RUNNER_TEMP/pe31-mok" --shim shim

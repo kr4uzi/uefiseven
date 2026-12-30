@@ -13,6 +13,7 @@
 
 **/
 
+#include <IndustryStandard/PeImage.h>
 #include "Filesystem.h"
 #include "Util.h"
 
@@ -119,6 +120,46 @@ ChangeExtension (
   CopyMem ((CHAR16 *)*NewFilePath, FilePath, (DotIndex) * sizeof (CHAR16));
   CopyMem (((CHAR16 *)*NewFilePath) + DotIndex, NewExtension, NewExtensionLen * sizeof (CHAR16));
 
+  return EFI_SUCCESS;
+}
+
+
+// In the dedicated shim directory the Microsoft loader stays in its
+// original location. All other installations retain the sibling lookup.
+EFI_STATUS
+GetBootManagerPath (
+  IN  CHAR16  *FilePath,
+  OUT VOID    **BootPath
+  )
+{
+  STATIC CONST CHAR16  ShimPath[] = L"\\efi\\uefiseven\\uefiseven.efi";
+  STATIC CONST CHAR16  WindowsPath[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+  UINTN                Index;
+  CHAR16               Ch;
+
+  if ((FilePath == NULL) || (BootPath == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  // FAT filenames are case insensitive. Match the full ASCII path only.
+  for (Index = 0; ; Index++) {
+    Ch = FilePath[Index];
+    if ((Ch >= L'A') && (Ch <= L'Z')) {
+      Ch += L'a' - L'A';
+    }
+    if (Ch != ShimPath[Index]) {
+      return ChangeExtension (FilePath, L"original.efi", BootPath);
+    }
+    if (Ch == 0) {
+      break;
+    }
+  }
+
+  *BootPath = AllocatePool (sizeof (WindowsPath));
+  if (*BootPath == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+  CopyMem (*BootPath, WindowsPath, sizeof (WindowsPath));
   return EFI_SUCCESS;
 }
 
@@ -530,6 +571,46 @@ CheckBootMgrGuid (
 }
 
 
+// shim 16.1's loader-proto.c initializes ImageBase and ImageSize but
+// leaves ImageCodeType zero. Only for handles created by that loader,
+// check the application subsystem in the authenticated PE image itself.
+STATIC
+BOOLEAN
+IsLoaderApplication (
+  IN EFI_HANDLE                 Handle,
+  IN EFI_LOADED_IMAGE_PROTOCOL  *Image
+  )
+{
+  STATIC EFI_GUID       ShimLoadedImageGuid = {
+    0x6e6baeb8, 0x7108, 0x4179, { 0x94, 0x9d, 0xa3, 0x49, 0x34, 0x15, 0xec, 0x97 }
+  };
+  VOID                  *ShimImage;
+  EFI_IMAGE_DOS_HEADER  Dos;
+  EFI_IMAGE_NT_HEADERS64 Pe;
+
+  if (Image->ImageCodeType == EfiLoaderCode) {
+    return TRUE;
+  }
+  if ((Image->ImageCodeType != EfiReservedMemoryType) || (Image->ImageBase == NULL) ||
+      (Image->ImageSize < sizeof (Dos) + sizeof (Pe)) ||
+      EFI_ERROR (gBS->HandleProtocol (Handle, &ShimLoadedImageGuid, &ShimImage))) {
+    return FALSE;
+  }
+
+  CopyMem (&Dos, Image->ImageBase, sizeof (Dos));
+  if ((Dos.e_magic != EFI_IMAGE_DOS_SIGNATURE) || (Dos.e_lfanew < sizeof (Dos)) ||
+      (Dos.e_lfanew > Image->ImageSize - sizeof (Pe))) {
+    return FALSE;
+  }
+  CopyMem (&Pe, (UINT8 *)Image->ImageBase + Dos.e_lfanew, sizeof (Pe));
+  return (Pe.Signature == EFI_IMAGE_NT_SIGNATURE) &&
+         (Pe.FileHeader.Machine == IMAGE_FILE_MACHINE_X64) &&
+         (Pe.FileHeader.SizeOfOptionalHeader >= sizeof (Pe.OptionalHeader)) &&
+         (Pe.OptionalHeader.Magic == EFI_IMAGE_NT_OPTIONAL_HDR64_MAGIC) &&
+         (Pe.OptionalHeader.Subsystem == EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION);
+}
+
+
 EFI_STATUS
 Launch (
   IN  CHAR16  *FilePath,
@@ -552,7 +633,9 @@ Launch (
   if (FilePathOnDevice == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
-  Status = gBS->LoadImage (TRUE, mUefiSevenImage, FilePathOnDevice, NULL, 0, &FileImageHandle);
+  // This is an exact file path. BootPolicy is for firmware boot-manager
+  // searches and is unsupported by shim's LoadImage implementation.
+  Status = gBS->LoadImage (FALSE, mUefiSevenImage, FilePathOnDevice, NULL, 0, &FileImageHandle);
   FreePool (FilePathOnDevice);
   if (EFI_ERROR (Status)) {
     // A policy rejection can still return an allocated, non-startable image.
@@ -572,8 +655,8 @@ Launch (
     gBS->UnloadImage (FileImageHandle);
     return Status;
   }
-  if ((FileImageInfo->ImageCodeType != EfiLoaderCode)
-    || (FileImageInfo->ImageSize > MAX_UINTN)
+  if ((FileImageInfo->ImageSize > MAX_UINTN)
+    || !IsLoaderApplication (FileImageHandle, FileImageInfo)
     || EFI_ERROR (CheckBootMgrGuid ((UINT8 *)FileImageInfo->ImageBase, (UINTN)FileImageInfo->ImageSize))
     )
   {

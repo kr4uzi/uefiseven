@@ -40,6 +40,14 @@ experimental support on other VGA adapters.
 
 Int10h handler comes with a macro, when enabled before compiling, that will enable serial console output which can be used to debug the handler itself.
 
+## Secure Boot
+
+Use the [Windows PowerShell signing steps](SecureBoot/README.md) to create a
+local signing key and sign UefiSeven. For an existing x64 installation the
+[shim and MOK route](SecureBoot/MOK.md) stages files on the internal EFI
+partition and requests owner approval at the next boot. It keeps the Windows
+files in place. The replacement instructions below apply to direct boot only.
+
 ## Installing Windows 7 x64
 
 UefiSeven runs before the original Windows boot manager. Keep a separate
@@ -244,8 +252,10 @@ GitHub Actions runs these checks on each pull request.
   handler is preserved and verifies the missing-loader log.
   Ubuntu packages are `mtools`, `ovmf` and `qemu-system-x86`.
 
-The tests use no Windows images. Real Windows startup and Secure Boot trust
-must be verified separately. This application does not sign or modify Windows.
+CI also signs the X64 build with a disposable Windows key, tests enrollment
+against simulated firmware variables and boots the signed image in a Secure Boot
+OVMF VM that rejects an unsigned next stage. These tests use no Windows boot
+files. Verify actual hardware and the Windows boot manager separately.
 
 ## Credits
 

@@ -1,0 +1,11 @@
+select disk @DISK@
+convert gpt
+create partition efi size=160 offset=1024
+format quick fs=fat32 label="TestESP"
+assign letter=S
+create partition msr size=128
+create partition primary
+format quick fs=ntfs label="TestWinPE"
+assign letter=W
+list partition
+exit

@@ -1,8 +1,10 @@
 // Host tests for the production EFI file and image paths. No real image is executed.
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <IndustryStandard/PeImage.h>
 #include "Filesystem.h"
 #include "Display.h"
 #include "Util.h"
@@ -41,7 +43,15 @@ VOID EFIAPI PrintFuncNameMessage(CONST BOOLEAN error, CONST CHAR8 *name,
 static void test_paths(void) {
   VOID *path = NULL;
   const CHAR16 expected[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.original.efi";
-  assert(ChangeExtension(L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", L"original.efi", &path) == EFI_SUCCESS);
+  const CHAR16 windows[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+  const CHAR16 sibling[] = L"\\EFI\\other\\UefiSeven.original.efi";
+  assert(GetBootManagerPath(L"\\EFI\\UEFISeven\\UEFISeven.EFI", &path) == EFI_SUCCESS);
+  assert(memcmp(path, windows, sizeof(windows)) == 0);
+  free(path);
+  assert(GetBootManagerPath(L"\\EFI\\other\\UefiSeven.efi", &path) == EFI_SUCCESS);
+  assert(memcmp(path, sibling, sizeof(sibling)) == 0);
+  free(path);
+  assert(GetBootManagerPath(L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", &path) == EFI_SUCCESS);
   assert(memcmp(path, expected, sizeof(expected)) == 0);
   free(path);
   assert(ChangeExtension(L"\\EFI.old\\bootx64", L"original.efi", &path) == EFI_INVALID_PARAMETER);
@@ -141,11 +151,13 @@ static void test_files(void) {
 
 static EFI_STATUS load_status, protocol_status;
 static int starts, unloads, lookups;
+static BOOLEAN shim_loader;
 EFI_DEVICE_PATH_PROTOCOL *EFIAPI FileDevicePath(EFI_HANDLE device, CONST CHAR16 *path) {
   return AllocateZeroPool(sizeof(EFI_DEVICE_PATH_PROTOCOL));
 }
 static EFI_STATUS EFIAPI load_image(BOOLEAN policy, EFI_HANDLE owner, EFI_DEVICE_PATH_PROTOCOL *path,
                                    VOID *src, UINTN n, EFI_HANDLE *out) {
+  assert(!policy && owner == &parent && path && !src && n == 0);
   if (load_status == EFI_SUCCESS || load_status == EFI_SECURITY_VIOLATION) *out = &child;
   return load_status;
 }
@@ -156,6 +168,11 @@ static EFI_STATUS EFIAPI unload_image(EFI_HANDLE image) {
 }
 static EFI_STATUS EFIAPI handle_protocol(EFI_HANDLE image, EFI_GUID *guid, VOID **out) {
   assert(image == &child);
+  if (guid->Data1 == 0x6e6baeb8) {
+    if (!shim_loader) return EFI_UNSUPPORTED;
+    *out = &child;
+    return EFI_SUCCESS;
+  }
   lookups++;
   *out = &child;
   return protocol_status;
@@ -194,6 +211,36 @@ static void test_launch(void) {
   child.ImageSize = sizeof(contents);
   assert(Launch(L"x", NULL) == EFI_ABORTED);
   assert(starts == 1);
+
+  // An unset image type is acceptable only with shim's loaded-image
+  // protocol, a bounded X64 EFI application header and the BCD marker.
+  struct {
+    EFI_IMAGE_DOS_HEADER dos;
+    EFI_IMAGE_NT_HEADERS64 pe;
+    EFI_GUID marker;
+  } fixture = {0};
+  fixture.dos.e_magic = EFI_IMAGE_DOS_SIGNATURE;
+  fixture.dos.e_lfanew = offsetof(typeof(fixture), pe);
+  fixture.pe.Signature = EFI_IMAGE_NT_SIGNATURE;
+  fixture.pe.FileHeader.Machine = IMAGE_FILE_MACHINE_X64;
+  fixture.pe.FileHeader.SizeOfOptionalHeader = sizeof(fixture.pe.OptionalHeader);
+  fixture.pe.OptionalHeader.Magic = EFI_IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+  fixture.pe.OptionalHeader.Subsystem = EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION;
+  fixture.marker = gBcdWindowsBootmgrGuid;
+  child.ImageBase = &fixture;
+  child.ImageSize = sizeof(fixture);
+  child.ImageCodeType = EfiReservedMemoryType;
+  assert(Launch(L"x", NULL) == EFI_UNSUPPORTED);
+  shim_loader = TRUE;
+  assert(Launch(L"x", NULL) == EFI_ABORTED && starts == 2);
+  fixture.pe.OptionalHeader.Subsystem = EFI_IMAGE_SUBSYSTEM_EFI_RUNTIME_DRIVER;
+  assert(Launch(L"x", NULL) == EFI_UNSUPPORTED);
+  fixture.pe.OptionalHeader.Subsystem = EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION;
+  fixture.dos.e_lfanew = MAX_UINT32;
+  assert(Launch(L"x", NULL) == EFI_UNSUPPORTED);
+  fixture.dos.e_lfanew = offsetof(typeof(fixture), pe);
+  fixture.marker.Data1 = 0;
+  assert(Launch(L"x", NULL) == EFI_UNSUPPORTED && starts == 2);
 }
 
 static EFI_GRAPHICS_OUTPUT_MODE_INFORMATION modes[2];
