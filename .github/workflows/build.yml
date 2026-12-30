@@ -35,3 +35,8 @@ jobs:
       - name: Test loader errors, file handling and logging under sanitizers
         if: matrix.arch == 'X64'
         run: bash uefiseven/tests/test_efi.sh edk2
+      - name: Boot the X64 application in OVMF and check the missing-loader log
+        if: matrix.arch == 'X64'
+        run: |
+          sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86
+          bash uefiseven/tests/smoke_ovmf.sh edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi
