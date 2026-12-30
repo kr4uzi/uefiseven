@@ -1,5 +1,7 @@
 """Run with Python 3, NASM and the unicorn package. No firmware image needed."""
+import os
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -31,6 +33,28 @@ class Int10h(unittest.TestCase):
 
     def test_generated_code(self):
         self.assertEqual(self.image, assemble())
+
+    def test_regeneration_failure_preserves_header(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            for ext in ('asm', 'sh', 'h'):
+                shutil.copy(SOURCE / f'Int10hHandler.{ext}', tmp)
+            header = tmp / 'Int10hHandler.h'
+            original = header.read_bytes()
+            # Fail the final conversion after the assembler has succeeded.
+            awk = tmp / 'awk'
+            awk.write_text('#!/bin/sh\nexit 1\n')
+            awk.chmod(0o755)
+            result = subprocess.run(['sh', tmp / 'Int10hHandler.sh'],
+                                    env=dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}"))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(header.read_bytes(), original)
+            self.assertFalse(list(tmp.glob('*.tmp.*')))
+            # Ensure the success path actually replaces a stale header.
+            header.write_bytes(b'stale')
+            subprocess.run(['sh', tmp / 'Int10hHandler.sh'], check=True)
+            self.assertIn(b'INT10H_HANDLER[]', header.read_bytes())
+            self.assertNotIn(b'\n', header.read_bytes().replace(b'\r\n', b''))
 
     def invoke(self, ax, bx=0x1234, cx=0x4567, *, expected, mode=None, copy=None, debug=False):
         cpu = Uc(UC_ARCH_X86, UC_MODE_16)

@@ -14,4 +14,4 @@ UefiSevenPkg/Conf files are for the historical GCC49 toolchain.
 
 The checked-in Int10hHandler.h is used as-is. After editing the assembly,
 regenerate it with sh UefiSevenPkg/Platform/UefiSeven/Int10hHandler.sh
-(NASM and ndisasm, plus todos on older revisions).
+(uses nasm, ndisasm, awk and the standard Linux shell utilities).
