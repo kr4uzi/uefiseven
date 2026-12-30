@@ -7,7 +7,7 @@ root. Back up the original EFI files, prepare recovery media and save any
 BitLocker recovery key before changing firmware trust.
 
 CI exercises the same scripts on Windows Server 2025 with Windows PowerShell
-5.1. The [local WinPE 3.1 test](../tests/pe31_mok/README.md) exercises the
+5.1. The [optional WinPE 3.1 test](../tests/pe31_mok/README.md) exercises the
 MOK installer under Windows PowerShell 2.0. Signing on a full Windows 7
 installation and startup on target hardware still need separate checks.
 
@@ -138,54 +138,44 @@ and [restart options](https://learn.microsoft.com/windows-server/administration/
 
 ## Test Secure Boot in a disposable VM
 
-Each PR build checks that OVMF rejects the signed application before its
-certificate is enrolled. It then checks that the trusted application still
-rejects an unsigned child, both through firmware db and through shim with
-a pre-enrolled MOK. These checks need no Windows media.
+### Automatic PR checks
 
-CI tests the Windows signature and a separate disposable Ubuntu signature.
-To reproduce the Ubuntu test with an unsigned X64 build, use a new output
-directory. The helper creates a two-day certificate, verifies the signed
-image with `sbverify` and deletes the private key on exit. Keep this test
-certificate out of real firmware and MOK databases.
+Windows signs a disposable X64 build. OVMF rejects the untrusted signer,
+then trusts it through firmware db and rejects an unsigned child. The shim
+checks cover a pre-enrolled MOK, a store with only the Microsoft UEFI CA
+2023 as its Microsoft trust anchor, and a pending request left unapproved.
+PowerShell tests cover staging, request formatting and rollback. Ubuntu
+also signs a copy and verifies it with `sbverify`. These checks use no
+Windows installation media.
+
+### Optional WinPE 3.1 integration
+
+Select **winpe31** when manually running **Build UefiSeven**. The workflow
+builds one PowerShell-enabled WinPE image and tests three scenarios.
+
+- Without Windows Production PCA 2011, UefiSeven must reject the signed
+  KB5073695 boot manager with a security error.
+- With the bootstrap signer in OVMF's Microsoft store, the sibling Windows
+  boot manager must start WinPE and report successful `wpeinit` on COM1.
+- The [installer test](../tests/pe31_mok/README.md) applies WinPE to NTFS
+  on a fresh GPT disk with a FAT32 EFI System Partition. From that local
+  installation, PowerShell 2.0 registers shim using BCDEdit. The test
+  approves the MOK in MokManager and verifies restart and cold boot through
+  shim. Only the bootstrap signer is added to db. The Windows-signed EFI
+  depends on the newly enrolled MOK.
+
+The VM simulates the disk layout of a Windows 7 PC. It runs WinPE 3.1
+and exercises the UefiSeven installation. Full Windows 7 setup, physical
+firmware and visible graphics require separate checks.
+
+To run just the two direct boot checks locally, install the
+[WinPE builder dependencies](../README.md#optional-windows-pe-31-boot-test)
+plus the packages below. Use an unsigned X64 build and a new output path.
+Keep disposable keys out of real firmware and MOK databases.
 
 ```sh
 sudo apt install openssl sbsigntool mtools ovmf qemu-system-x86 python3-virt-firmware
 bash tests/sign_efi.sh UefiSeven.efi linux-test
-bash tests/smoke_ovmf.sh linux-test/UefiSeven.signed.efi q35 linux-test/UefiSeven.cer UefiSeven.efi
-```
-
-For a full boot, select **winpe31** when manually running **Build UefiSeven**.
-The workflow uses the Windows-signed test artifact. To run the same check
-locally with the disposable Ubuntu signature, install the [WinPE builder dependencies](../README.md#optional-windows-pe-31-boot-test)
-plus `curl` and `dpkg`. The first build downloads about 559 MiB from Microsoft.
-Run the shim download only if you have not already prepared it.
-
-```sh
-bash SecureBoot/get-shim.sh
 python3 tests/create_pe31.py linux-test/UefiSeven.signed.efi pe31.img
-bash tests/smoke_pe31.sh pe31.img linux-test/UefiSeven.cer shim
+bash tests/smoke_pe31.sh pe31.img linux-test/UefiSeven.cer
 ```
-
-The test uses fresh disk and firmware copies for three boots with Secure
-Boot enabled. Set `OVMF_DIR` to use 4 MiB OVMF images outside `/usr/share/OVMF`.
-
-- With only the UefiSeven signer in db, loading the signed KB5073695 boot manager must fail with a security error.
-- With the signer added to OVMF's Microsoft store, UefiSeven must start the sibling Windows boot manager.
-- With the signer in MOK only, shim must read `options.csv` to start `UefiSeven.efi` in its dedicated directory and UefiSeven must load `\EFI\Microsoft\Boot\bootmgfw.efi`.
-
-Both successful paths require the loader log and a zero exit code from
-`wpeinit` on COM1. This checks Windows startup even if the screen stays
-on the boot logo. The test never writes host firmware variables or uploads
-the Windows media. Physical MOK approval and visible graphics still need
-separate checks.
-
-### Test the local PowerShell installer and the next boot
-
-The [WinPE 3.1 MOK test](../tests/pe31_mok/README.md) installs WinPE on
-NTFS with a FAT32 EFI System Partition. It runs the PowerShell 2.0 installer,
-approves the new MOK in the VM and checks that OVMF boots through shim on
-restart and cold start. The launcher adds PowerShell to boot.wim using
-21.94 MiB of verified ranges from Microsoft Hyper-V Server 2008 R2 SP1.
-The winpe31 workflow option continues to test the basic boot image with
-preconfigured trust.

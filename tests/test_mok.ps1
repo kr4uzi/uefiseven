@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 . "$Tools\Mok.ps1"
 Initialize-FirmwareAccess
 $vars = @{ SecureBoot = [byte[]]@(1); SetupMode = [byte[]]@(0) }
-$sim = @{ Writes = 0; Fail = ''; Bcd = @(); Replace = $false }
+$sim = @{ Writes = 0; Fail = ''; Deleted = ''; Replace = $false }
 function Read-MokVariable($Name) { return ,$vars[$Name] }
 function Write-MokVariable($Name, [byte[]]$Value) {
     if ($Name -cnotin 'MokNew','MokAuth') { throw "Unexpected write to $Name" }
@@ -20,9 +20,9 @@ function Write-MokVariable($Name, [byte[]]$Value) {
 }
 $id = '{aabbccdd-1111-2222-3333-444455556666}'
 function Invoke-BcdEdit {
-    $sim.Bcd += ($args -join ' ')
     if ($args[0] -eq '/copy') { return "OK $id" }
-    if ($args[2] -eq $sim.Fail -and $sim.Fail) { throw 'Mock BCD error' }
+    if ($args[0] -eq '/delete') { $sim.Deleted = $args[1] }
+    if ($args[0] -eq '/set' -and $args[2] -eq 'path') { throw 'Mock BCD error' }
 }
 $list = New-MokSignatureList $Certificate
 $owner = '605dab50-e046-4300-abb6-3dd810dd8b23'
@@ -70,11 +70,8 @@ $files['UefiSeven.efi'] = [byte[]]@(8,9)
 Expect-Failure 'Different file' { Copy-ShimFiles $folder $files }
 if ([IO.File]::ReadAllBytes("$folder\UefiSeven.efi")[0] -ne 1) { throw 'Overwrote existing file' }
 
-Register-ShimBootEntry 'S'
-if ($sim.Bcd[2] -cne "/set $id device partition=S:" -or
-    $sim.Bcd[3] -cne "/set $id path \EFI\UefiSeven\shimx64.efi" -or
-    $sim.Bcd[4] -cne "/set {fwbootmgr} displayorder $id /addfirst") { throw 'Incorrect boot entry' }
-$sim.Fail = 'path'
+# The WinPE test exercises successful registration against real OVMF variables.
+# Here the path update fails after /copy so the installer must delete its entry.
 Expect-Failure 'Mock BCD' { Register-ShimBootEntry 'S' }
-if ($sim.Bcd[-1] -cne "/delete $id") { throw 'Orphan boot entry' }
-Write-Host 'MOK request format, rollback, simulated enrollment and boot entry tests passed.'
+if ($sim.Deleted -cne $id) { throw 'Orphan boot entry' }
+Write-Host 'MOK request format, simulated enrollment and rollback checks passed.'

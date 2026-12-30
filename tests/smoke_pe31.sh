@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Test a create_pe31.py disk under Secure Boot. Only scratch copies are writable.
+# Test direct firmware trust. The WinPE MOK test covers the shim route.
 set -euo pipefail
 original=${1:?Pass a WinPE 3.1 disk built with the signed X64 application}
 cert=${2:?Pass its signing certificate in DER format}
-shim=${3:?Pass the directory prepared by SecureBoot/get-shim.sh}
 ovmf=${OVMF_DIR:-/usr/share/OVMF}
 guid=8fa591c4-dc67-4d6f-8fb3-39dddec3a259
 tmp=$(mktemp -d)
@@ -25,37 +24,25 @@ mcopy -i "$original@@1M" ::/EFI/Microsoft/Boot/bootmgfw.efi "$tmp/bootmgfw.efi"
 cmp "$tmp/manager.efi" "$tmp/bootmgfw.efi"
 echo "0b04ccd7d518d8bb81429f4468781bd53edd3a0d4a269a4759f6138004c5d626  $tmp/manager.efi" | sha256sum -c -
 
-for route in missing-pca db mok; do
+for route in missing-pca db; do
     echo "Testing WinPE via $route"
     disk="$tmp/$route.img"
     serial="$tmp/$route.serial"
     log="$tmp/$route.log"
     cp --reflink=auto "$original" "$disk"
-    dir=::/EFI/BOOT
     child='\EFI\BOOT\BOOTX64.original.efi'
     base="$ovmf/OVMF_VARS_4M.ms.fd"
     trust=(--add-db "$guid" "$tmp/signer.pem")
-    limit=300
+    limit=480
     if [[ $route == missing-pca ]]; then
         # Trust the signed application but omit the Microsoft Windows PCA from db.
         base="$ovmf/OVMF_VARS_4M.fd"
         trust+=(--enroll-generate "UefiSeven test" --no-microsoft)
         limit=30
-    elif [[ $route == mok ]]; then
-        dir=::/EFI/UefiSeven
-        child='\EFI\Microsoft\Boot\bootmgfw.efi'
-        trust=(--append-boot-filepath '\EFI\UefiSeven\shimx64.efi' --add-mok "$guid" "$tmp/signer.pem")
-        mmd -i "$disk@@1M" "$dir"
-        mcopy -i "$disk@@1M" "$shim/shimx64.efi.signed" "$dir/shimx64.efi"
-        mcopy -i "$disk@@1M" "$shim/mmx64.efi.signed" "$dir/mmx64.efi"
-        mmove -i "$disk@@1M" ::/EFI/BOOT/BOOTX64.EFI "$dir/UefiSeven.efi"
-        printf '%s' 'UefiSeven.efi,' | iconv -f ASCII -t UTF-16LE > "$tmp/options.csv"
-        mcopy -i "$disk@@1M" "$tmp/options.csv" "$dir/"
-        mmove -i "$disk@@1M" ::/EFI/BOOT/UefiSeven.ini "$dir/"
     fi
     virt-fw-vars -i "$base" -o "$tmp/$route.fd" "${trust[@]}" --secure-boot
     # Never accept evidence from a previous boot of the supplied disk.
-    if mdir -i "$disk@@1M" "$dir/UefiSeven.log" >/dev/null 2>&1; then
+    if mdir -i "$disk@@1M" ::/EFI/BOOT/UefiSeven.log >/dev/null 2>&1; then
         echo "Expected a fresh WinPE disk" >&2
         exit 1
     fi
@@ -76,7 +63,7 @@ for route in missing-pca db mok; do
     done
     stop_vm
     tail -c 1500 "$serial"
-    mcopy -i "$disk@@1M" "$dir/UefiSeven.log" "$log"
+    mcopy -i "$disk@@1M" ::/EFI/BOOT/UefiSeven.log "$log"
     tail -n 5 "$log"
     if [[ $route == missing-pca ]]; then
         grep -Fi "Unable to load '$child'" "$log" | grep -Ei 'Security Violation|Access Denied' >/dev/null

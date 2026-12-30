@@ -138,7 +138,7 @@ before retiring a shared key.
 ## Verification limits
 
 CI checks Windows signing, the request format, conflict handling, simulated
-BCDEdit operations and the boot path with an already enrolled disposable MOK.
+BCDEdit rollback and the boot path with an already enrolled disposable MOK.
 The [optional WinPE 3.1 test](../tests/pe31_mok/README.md) runs the installer
 with Windows PowerShell 2.0, a mounted FAT32 ESP, live BCDEdit writes and
 keyboard approval in OVMF. It verifies automatic startup through shim after

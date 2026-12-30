@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       winpe31:
-        description: 'Boot WinPE 3.1 with Secure Boot (downloads about 559 MiB from Microsoft)'
+        description: 'Test direct trust and the UefiSeven installer in WinPE 3.1 (about 581 MiB from Microsoft)'
         type: boolean
         default: false
 
@@ -90,7 +90,7 @@ jobs:
   secure-boot:
     needs: signing
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.winpe31 && 30 || 10 }}
+    timeout-minutes: ${{ inputs.winpe31 && 60 || 10 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -105,11 +105,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86 python3-virt-firmware openssl sbsigntool
           bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
             test-images/UefiSeven.cer test-images/UefiSeven.efi
-      - name: Sign on Ubuntu with a disposable key and check enforcement in OVMF
-        run: |
-          bash tests/sign_efi.sh test-images/UefiSeven.efi linux-test
-          bash tests/smoke_ovmf.sh linux-test/UefiSeven.signed.efi q35 \
-            linux-test/UefiSeven.cer test-images/UefiSeven.efi
+      - name: Sign and verify a disposable Ubuntu build
+        run: bash tests/sign_efi.sh test-images/UefiSeven.efi linux-test
       - name: Boot Debian shim with a disposable MOK and reject an unsigned child
         run: |
           bash SecureBoot/get-shim.sh
@@ -132,11 +129,16 @@ jobs:
           bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
             test-images/UefiSeven.cer test-images/UefiSeven.efi shim \
             test-images/pending.json
-      - name: Test the KB5073695 boot manager and boot WinPE through db and shim
+      - name: Build WinPE 3.1 and test direct boot with and without Windows PCA 2011
         if: inputs.winpe31
         run: |
-          sudo apt-get install -y --no-install-recommends cabextract wimtools
+          sudo apt-get install -y --no-install-recommends cabextract wimtools python3-hivex gcc-mingw-w64-x86-64
           rustup toolchain install 1.99.0 --profile minimal
           cargo +1.99.0 install ms-delta --version 0.1.0 --locked --features cli
-          python3 tests/create_pe31.py test-images/UefiSeven.signed.efi pe31.img
-          bash tests/smoke_pe31.sh pe31.img test-images/UefiSeven.cer shim
+          python3 tests/create_pe31.py linux-test/UefiSeven.signed.efi pe31.img --powershell
+          bash tests/smoke_pe31.sh pe31.img linux-test/UefiSeven.cer
+      - name: Install the Windows-signed EFI from local WinPE and verify MOK enrollment and cold boot
+        if: inputs.winpe31
+        run: |
+          # Only the bootstrap signer goes into db. The Windows signer must be enrolled through MokManager.
+          /usr/bin/python3 tests/pe31_mok/run.py pe31.img linux-test/UefiSeven.cer test-images "$RUNNER_TEMP/pe31-mok" --shim shim

@@ -1,11 +1,17 @@
 # Test the Windows PowerShell 2.0 installer in WinPE 3.1
 
-This optional Linux test installs x64 WinPE 3.1 on a fresh GPT disk in QEMU.
-Windows runs from NTFS. The EFI System Partition is FAT32. The guest runs
+This test runs the UefiSeven installer inside x64 WinPE 3.1 on a fresh
+GPT disk in QEMU. WinPE stands in for an installed Windows 7 system.
+WinPE runs from NTFS. The EFI System Partition is FAT32. The guest runs
 the repository's MOK installer and the stock BCDEdit against live OVMF
 variables. The test approves enrollment in MokManager, checks the next
 boot through shim, then starts a new QEMU process on the same disk and
 firmware to check persistence.
+
+In **Build UefiSeven**, the optional **winpe31** input runs this scenario
+after the two direct boot checks. It uses the Ubuntu signer for bootstrap
+and the Windows-signed EFI for MOK enrollment. The local launcher below
+runs just the installer scenario with two disposable Linux signers.
 
 ## Run from the repository root
 
