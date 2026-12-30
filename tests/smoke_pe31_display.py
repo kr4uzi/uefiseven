@@ -80,13 +80,16 @@ def enable_crash_test(work):
     subprocess.run([*image, "-o", "boot.wim", wim], cwd=work, check=True)
 
 
-def read_screen(ppm, crash=False):
+def read_screen(ppm, crash=False, compact=False):
     # English WinPE opens cmd, Notepad and Find at the top left. Only
     # enlarge the small system font for OCR. Keep the full guest screenshot.
     region = ["-negate"] if crash else ["-crop", "512x360+0+0"]
     gray = subprocess.check_output([shutil.which("magick") or "convert", ppm, "-colorspace", "gray",
                                     *region, "-resize", "300%", "+repage", "pgm:-"], timeout=10)
-    text = subprocess.check_output(["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6" if crash else "11"],
+    # At 640x480 the two title bars are close enough that sparse text
+    # detection skips the inactive Notepad title behind the Find dialog.
+    segmentation = "6" if crash or compact else "11"
+    text = subprocess.check_output(["tesseract", "stdin", "stdout", "-l", "eng", "--psm", segmentation],
                                    input=gray, timeout=10, env=dict(os.environ, OMP_THREAD_LIMIT="1") if crash else None).decode()
     return " ".join(text.lower().split())
 
@@ -181,7 +184,7 @@ def exercise(vm, work, no_vga, crash_screen=False, cirrus=False):
         end = time.monotonic() + 45
         while time.monotonic() < end:
             qmp(vm, "screendump", filename=str(ppm))
-            text = read_screen(ppm)
+            text = read_screen(ppm, compact=size == (640, 480))
             if all(label in text for label in labels):
                 print(text, flush=True)
                 return
