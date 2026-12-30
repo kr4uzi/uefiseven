@@ -4,7 +4,7 @@ Research notes for a future prototype. The branch contains no hypervisor or PCI 
 Start from [PR #1 at 044a86d](https://github.com/kr4uzi/uefiseven/tree/044a86db5f4ee69899990eca8076e480e7752482).
 Keep [signing and enrollment](https://github.com/kr4uzi/uefiseven/pull/3) separate from the display experiment.
 
-**First decision.** On a VGA-capable GPU, try firmware placement of the framebuffer below 4 GiB first.
+**First decision.** On a VGA-capable GPU, try [firmware placement below 4 GiB](#firmware-placement-below-4-gib) first.
 If the framebuffer must stay high, investigate a low guest address translated to the real framebuffer.
 If the GPU lacks VGA registers, address translation alone cannot make the Windows 7 driver work.
 
@@ -21,6 +21,37 @@ In the OVMF 2025.02 controls with an empty INT 10h vector, releasing it early re
 | Boot | COM1 reports `UEFISEVEN_WPEINIT_0`. An unchanged logo can coexist with this result. |
 | Desktop | Capture the prompt, typed text in Notepad and Find. Compare the scanout, VBE pitch and base against GOP and PCI. Record the preferred timing separately. |
 | Crash | In a separate disposable VM, capture the manual stop message and full code `0x000000E2`. A kernel trace or serial message only establishes the stop. |
+
+## Firmware placement below 4 GiB
+
+Above 4G Decoding permits high MMIO. Firmware can still [assign a 64-bit GPU BAR low while another
+device uses a high address](#mixed-low-and-high-mmio). Check the CPU-visible GOP surface before changing setup.
+
+1. Leave CSM off. Start with the existing settings. Enable `logfile=1` and inspect
+   `FrameBufferBase`, resolution, pixel format and `PixelsPerScanLine` in `UefiSeven.log`.
+   For the supported 32-bit formats, the exclusive end is
+   `base + 4 × pixels per scanline × height`. It must be at most `0x100000000`.
+   This log records the pre-launch mode. The loader can change it before handoff.
+2. If the framebuffer is high, prefer a primary GPU setting such as [ASRock Rack’s Force Primary VGA Below 4G](https://download.asrock.com/Manual/E3C246D4U2-2T.pdf#page=54).
+   With a large GPU aperture, try disabling [Resizable BAR](https://www.intel.com/content/www/us/en/support/articles/000090831/software.html)
+   and recheck. Reducing the requested size does not guarantee low placement.
+3. Consider disabling Above 4G Decoding globally only if necessary. Record the old settings first.
+   Other PCI devices can [run out of low address space](https://www.supermicro.com/en/support/faqs/faq.php?faq=27799).
+
+[UEFI PI 1.9, vol. V §11.6](https://uefi.org/specs/PI/1.9/V5_PCI_Platform.html) defines an optional
+`EFI_INCOMPATIBLE_PCI_DEVICE_SUPPORT_PROTOCOL`. Its `CheckDevice` policy can constrain a particular
+64-bit BAR to 32-bit addressing. Firmware must supply it before boot device selection.
+[EDK II consumes it during enumeration](https://github.com/tianocore/edk2/blob/edk2-stable202502/MdeModulePkg/Bus/Pci/PciBusDxe/PciEnumeratorSupport.c#L1393-L1446).
+By the time UefiSeven runs the allocator has finished. [SetBarAttributes](https://uefi.org/specs/UEFI/2.11/14_Protocols_PCI_Bus_Support.html)
+sets attributes within an existing range. It cannot request another base.
+Even a driver loaded via a `Driver####` option runs too late on OVMF. The platform
+[connects root bridges](https://github.com/tianocore/edk2/blob/edk2-stable202502/OvmfPkg/Library/PlatformBootManagerLib/BdsPlatform.c#L482-L503)
+before BDS [processes those entries](https://github.com/tianocore/edk2/blob/edk2-stable202502/MdeModulePkg/Universal/BdsDxe/BdsEntry.c#L887-L902).
+
+PR #1 already [tries other modes](../UefiSevenPkg/Platform/UefiSeven/Display.c#L272-L323) and
+[checks other GOP outputs](../UefiSevenPkg/Platform/UefiSeven/Display.c#L430-L524).
+This helps if firmware exposes a suitable surface. [OVMF’s QEMU driver](https://github.com/tianocore/edk2/blob/edk2-stable202502/OvmfPkg/QemuVideoDxe/Gop.c#L65-L74)
+uses the same BAR for every mode on this adapter. A smaller mode cannot bring a high base below 4 GiB.
 
 ## Address width and display mode are separate problems
 
@@ -105,6 +136,39 @@ The quiet boot repeat used [PR #4’s temporary BCD edit](https://github.com/kr4
 Run once for the desktop and again with `--crash-screen`, using `--secure-boot --vars <private.fd>` and distinct screenshots.
 The earlier boundary runs covered the desktop at exactly 4 GiB and the stop at 32 GiB.
 The late-move and DISPI restoration trials are observations from lab-only builds outside this branch.
+
+### Mixed low and high MMIO
+
+Use the same 64-bit VGA fixture and PR #1 build. Keep standard VGA on the main bus. Add these
+arguments via the wrapper, varying only `X-PciMmio64Mb`. Use `--high-vga` only for the 2048 MiB case.
+UefiSeven makes no PCI assignments. The aperture size is an OVMF test control. Motherboard setup menus vary.
+
+```sh
+-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=1024 \
+-device pci-testdev,id=large,membar=1G \
+-device pxb-pcie,id=ex,bus_nr=64 \
+-device pcie-root-port,id=g,bus=ex,chassis=7,hotplug=off \
+-device pci-testdev,membar=32M,bus=g,id=high
+```
+
+| High aperture (MiB) | VGA BAR 0 | Main bus test BAR | Second root test BAR | WinPE desktop |
+| --- | --- | --- | --- | --- |
+| 2048 | `0x140000000` | `0x100000000` | `0x142000000` | 640×480 planar |
+| 1024 | `0xC0000000` | `0x80000000` | `0x100000000` | 1024×768 linear |
+| 0 | `0xC0000000` | `0x80000000` | `0xC2000000` | 1024×768 linear |
+
+All three Secure Boot runs passed the serial marker, Notepad input and Find checks. The lab harness
+walked QMP `query-pci` recursively to verify that the VGA and second root BARs stayed at their
+early addresses through `wpeinit`. The VGA BAR matched the EFI log in every run.
+A separate `--crash-screen` run with the 1024 MiB aperture displayed `STOP 0x000000E2` at
+640×480. Its raw frame matched the earlier planar stop control byte for byte.
+
+With 1 GiB available high, the first root’s combined request exceeds it. EDK II can
+[retry below 4 GiB](https://github.com/tianocore/edk2/blob/edk2-stable202502/MdeModulePkg/Bus/Pci/PciHostBridgeDxe/PciHostBridge.c#L995-L1034).
+The second root still fits above 4 GiB. This demonstrates allocation policy in a VM.
+Do not try to exhaust PCI resources on hardware. In a separate layout with VGA behind a second
+root port, its BAR was low at `0x81000000`, but OVMF exposed no usable GOP there. WinPE reached
+the marker with an empty INT 10h vector and the display stayed uninitialized.
 
 ## When the display has no VGA ports
 
