@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Boot a fresh experimental WinPE disk and check the actual QEMU display."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import time
 
 OWNER = "8fa591c4-dc67-4d6f-8fb3-39dddec3a259"
 LOG = "::/EFI/BOOT/UefiSeven.log"
+NO_VGA = ["-vga", "none", "-device", "bochs-display,id=display0,romfile="]
 
 
 def qmp(vm, command, **args):
@@ -24,6 +26,47 @@ def qmp(vm, command, **args):
         if "return" in result:
             return result["return"]
     raise RuntimeError("QEMU exited before replying")
+
+
+def check_no_vga(vm):
+    # Standard VGA and bochs-display both have PCI ID 1234:1111. Check the
+    # model, class and BARs, including any extra adapters behind bridges.
+    models = {item["name"]: item["type"] for item in qmp(vm, "qom-list", path="/machine/peripheral")}
+    devices = [dev for bus in qmp(vm, "query-pci") for dev in bus["devices"]]
+    displays = []
+    while devices:
+        dev = devices.pop()
+        devices.extend(dev.get("pci_bridge", {}).get("devices", []))
+        code = dev["class_info"]["class"]
+        if code == 0x0001 or code >> 8 == 0x03:
+            displays.append((dev["qdev_id"], code, sorted((r["bar"], r["type"]) for r in dev["regions"])))
+    expected = [("display0", 0x0380, [(0, "memory"), (2, "memory")])]
+    if models.get("display0") != "child<bochs-display>" or displays != expected:
+        raise RuntimeError(f"Expected only a ROM-free non-VGA Bochs display. Found {displays!r}")
+    print("Verified bochs-display, PCI class 0380, memory BARs 0 and 2 only, no VGA adapter", flush=True)
+
+
+def quiet_boot(partition, work):
+    # Edit only our temporary disk copy. This loader GUID belongs to the
+    # pinned AIK EFI BCD. 26000041 is the OS loader's quietboot boolean.
+    from create_pe31 import AIK
+
+    path = "efi/microsoft/boot/bcd"
+    bcd = work / "bcd"
+    subprocess.run(["mcopy", "-i", partition, "::/" + path, bcd], check=True)
+    if hashlib.sha256(bcd.read_bytes()).hexdigest() != AIK[path][2]:
+        raise ValueError("--quietboot requires the original WinPE 3.1 EFI BCD")
+    commands = r"""cd \Objects\{7619dcc9-fafe-11d9-b411-000476eba25f}\Elements
+add 26000041
+cd 26000041
+setval 1
+Element
+hex:3:01
+commit
+"""
+    subprocess.run(["hivexsh", "-w", bcd], input=commands, text=True, check=True)
+    subprocess.run(["mcopy", "-o", "-i", partition, bcd, "::/" + path], check=True)
+    print("Enabled quietboot on the disposable WinPE copy", flush=True)
 
 
 def screen(vm, ppm, matches, desktop=False):
@@ -69,13 +112,23 @@ def notepad_test(vm, ppm):
     press(vm, "alt", "tab")
     check(lambda s: "hello winpe" in s)
     press(vm, "ctrl", "f")
-    check(lambda s: "hello winpe" in s and "direction" in s and "cancel" in s)
+
+    # A partial repaint can already show Cancel. Wait for the bottom row
+    # and recheck after the boot animation has had time to overwrite it.
+    def find_dialog(s):
+        return all(label in s for label in ("hello winpe", "direction", "cancel", "match case"))
+
+    check(find_dialog)
+    time.sleep(3)
+    check(find_dialog)
 
 
-def exercise(vm, work, notepad):
+def exercise(vm, work, notepad, no_vga):
     if "QMP" not in json.loads(vm.stdout.readline()):
         raise RuntimeError("Missing QEMU greeting")
     qmp(vm, "qmp_capabilities")
+    if no_vga:
+        check_no_vga(vm)
     serial = work / "serial"
     ppm = work / "display.ppm"
     deadline = time.monotonic() + 300
@@ -111,6 +164,8 @@ def run(args, work):
     partition = f"{disk}@@1M"
     if subprocess.run(["mdir", "-i", partition, LOG], capture_output=True).returncode == 0:
         raise ValueError("Use a fresh disk without a previous UefiSeven log")
+    if args.quietboot:
+        quiet_boot(partition, work)
     signer = work / "signer.pem"
     subprocess.run(["openssl", "x509", "-inform", "DER", "-in", args.cert, "-out", signer], check=True)
     subprocess.run(["mcopy", "-i", partition, "::/EFI/BOOT/BOOTX64.EFI", work / "boot.efi"], check=True)
@@ -118,15 +173,16 @@ def run(args, work):
     subprocess.run(["virt-fw-vars", "-i", ovmf / "OVMF_VARS_4M.ms.fd",
                     "--add-db", OWNER, signer, "--secure-boot", "-o", work / "vars.fd"], check=True)
 
+    video = NO_VGA if args.no_vga else ["-vga", "std"]
     cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg,smm=on", "-cpu", "Nehalem",
-           "-m", "1536", "-smp", "2", "-no-reboot", "-nic", "none", "-vga", "std",
+           "-m", "1536", "-smp", "2", "-no-reboot", "-nic", "none", *video,
            "-global", "driver=cfi.pflash01,property=secure,value=on",
            "-display", "none", "-qmp", "stdio", "-serial", "file:serial", "-serial", "file:com2",
            "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}/OVMF_CODE_4M.secboot.fd",
            "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "if=ide,format=raw,file=pe.img"]
     with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
         try:
-            exercise(vm, work, args.notepad)
+            exercise(vm, work, args.notepad, args.no_vga)
         finally:
             if vm.poll() is None:
                 try:
@@ -150,8 +206,12 @@ def main():
     parser.add_argument("disk", type=Path, help="fresh create_pe31.py disk with a GOP helper")
     parser.add_argument("cert", type=Path, help="disposable UefiSeven signing certificate (DER)")
     parser.add_argument("--notepad", action="store_true", help="test a --gop-desktop image with Notepad")
+    parser.add_argument("--no-vga", action="store_true", help="use only a non-VGA Bochs display without a video ROM")
+    parser.add_argument("--quietboot", action="store_true", help="suppress the boot animation on the temporary disk")
     parser.add_argument("--screenshot", type=Path, help="save the last QEMU screen to a new PPM file")
     args = parser.parse_args()
+    if args.quietboot and not shutil.which("hivexsh"):
+        parser.error("--quietboot requires hivexsh (libhivex-bin)")
     if args.screenshot and args.screenshot.exists():
         parser.error("choose a new screenshot path")
     if args.notepad and not (shutil.which("magick") or shutil.which("convert")):

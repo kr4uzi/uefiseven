@@ -1,8 +1,9 @@
 # WinPE 3.1 console and desktop on a GOP framebuffer
 
 **Disposable QEMU guests only.** This experiment targets the English WinPE
-3.1 x64 desktop on Q35 with standard VGA and UEFI firmware without
-CSM. The normal builds and WinPE image leave this feature out.
+3.1 x64 desktop on Q35 with standard VGA or the non-VGA Bochs display
+and UEFI firmware without CSM. The normal builds and WinPE image leave
+this feature out.
 
 In the control run, Windows reached `wpeinit` and reported success on COM1
 while the screen still showed *Starting Windows*. The experimental build
@@ -12,7 +13,7 @@ can draw the console and other windows after Windows takes over the machine.
 
 1. UefiSeven selects a 1024×768 GOP mode. It accepts a page-aligned, 32-bit
    BGR surface with 4096 bytes per scanline, wholly below 4 GiB. Its base
-   must match BAR0 on QEMU's standard VGA adapter (PCI 1234:1111).
+   must match BAR0 on the QEMU display. Both adapters use PCI 1234:1111.
 2. UefiSeven publishes a small ACPI SSDT and starts the Microsoft boot
    manager. It keeps the normal page-zero allocation, skips VGA ROM writes
    and never installs an INT 10h vector. It makes no GOP calls after
@@ -65,7 +66,9 @@ Debian 13 OVMF 2025.02 and QEMU 10.0.13.
 
 Run from the repository root. The build test compiles the opt-in
 `UEFI7_PE_GOP=1` application, builds the helper and exercises the ACPI
-method in ACPICA's simulated memory. It runs in CI without Windows media.
+method in ACPICA's simulated memory. CI also launches paused QEMU guests
+to verify that the non-VGA check rejects standard VGA alone and alongside
+the Bochs display. These checks need no Windows media.
 
 ```sh
 bash tests/test_gop.sh ../edk2
@@ -84,6 +87,31 @@ python3 tests/create_pe31.py "$out/signed/UefiSeven.signed.efi" "$out/desktop.im
 python3 tests/smoke_gop.py "$out/desktop.img" "$out/signed/UefiSeven.cer" \
     --notepad --screenshot "$out/notepad.ppm"
 ```
+
+### Test without VGA hardware
+
+Install `libhivex-bin` for `hivexsh` and reuse the desktop image above.
+
+```sh
+python3 tests/smoke_gop.py "$out/desktop.img" "$out/signed/UefiSeven.cer" \
+    --no-vga --quietboot --notepad --screenshot "$out/notepad-no-vga.ppm"
+```
+
+`--no-vga` selects `-vga none -device bochs-display,id=display0,romfile=`.
+QMP must report a single Bochs display of PCI class 0380 with only memory
+BARs 0 and 2. There is no VGA adapter or video option ROM.
+
+With the original BCD, WinPE reached the prompt and Notepad accepted
+input, but the animated Windows logo kept overwriting a 200×200 area
+in the middle of the screen. Omit `--quietboot` to reproduce the failed
+Find dialog check. The test checks the bottom row twice, three seconds apart.
+
+`--quietboot` verifies the pinned AIK BCD hash and enables the Windows
+loader's quietboot setting (26000041) on the disposable disk copy.
+The source image, WIM and host boot configuration stay untouched.
+This suppresses boot graphics and can hide early boot diagnostics.
+
+### Console only
 
 For the console-only test, use a separate image. This test types `ver`
 and checks for the Windows version and a second prompt.

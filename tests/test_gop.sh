@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the separate X64 experiment and test its AML in ACPICA's simulated memory.
+# Build the separate X64 experiment and verify its AML and QEMU display configuration.
 set -euo pipefail
 edk=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
@@ -11,3 +11,4 @@ iasl -p "$out/test_console" tests/test_console.asl
 acpiexec -b 'execute MAIN' "$out/u7gop.aml" "$out/test_console.aml" 2>&1 | tee "$out/acpiexec.log"
 grep -Ei '(\[Integer\] = 0+600D)[[:space:]]*$' "$out/acpiexec.log" >/dev/null
 echo "Passed WinPE console method, request size and scanline checks."
+python3 -B tests/test_gop_display.py

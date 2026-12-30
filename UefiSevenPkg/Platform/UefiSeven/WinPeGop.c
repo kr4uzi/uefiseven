@@ -7,7 +7,7 @@
 #include <Protocol/PciIo.h>
 #include "u7gop.hex"
 
-// Restrict this proof of concept to the QEMU standard display's linear BAR.
+// QEMU standard VGA and non-VGA bochs-display share PCI ID 1234:1111 and BAR0.
 // Its address must stay fixed while WinPE is using the device.
 STATIC
 BOOLEAN

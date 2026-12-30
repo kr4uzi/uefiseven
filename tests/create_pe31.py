@@ -137,9 +137,9 @@ def main():
     parser.add_argument("--cache", type=Path, default=Path.home() / ".cache/uefiseven/pe31")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--gop-console", type=Path, metavar="U7Console.exe",
-                         help="mirror the command prompt on QEMU standard VGA")
+                         help="mirror the command prompt on the QEMU GOP framebuffer")
     display.add_argument("--gop-desktop", type=Path, metavar="U7Console.exe",
-                         help="mirror the WinPE desktop on QEMU standard VGA")
+                         help="mirror the WinPE desktop on the QEMU GOP framebuffer")
     args = parser.parse_args()
     if not args.uefiseven.is_file() or args.output.exists():
         parser.error("supply an existing X64 EFI application and a new output path")
