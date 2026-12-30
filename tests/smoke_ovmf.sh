@@ -9,13 +9,13 @@ truncate -s 64M "$disk"
 mformat -i "$disk" -F ::
 dir=::/EFI/BOOT
 child='bootx64[.]original[.]efi'
-if [[ $# == 5 ]]; then
+if [[ $# -ge 5 ]]; then
     # Exercise the dedicated on-disk shim path. MOK trust is confined to shim.
     dir=::/EFI/UefiSeven
     child='bootmgfw[.]efi'
     mmd -i "$disk" ::/EFI "$dir" ::/EFI/Microsoft ::/EFI/Microsoft/Boot
-    mcopy -i "$disk" "$5/shimx64.efi.dualsigned" "$dir/shimx64.efi"
-    mcopy -i "$disk" "$5/mmx64.efi" "$dir/mmx64.efi"
+    mcopy -i "$disk" "$5/shimx64.efi.signed" "$dir/shimx64.efi"
+    mcopy -i "$disk" "$5/mmx64.efi.signed" "$dir/mmx64.efi"
     mcopy -i "$disk" "$image" "$dir/grubx64.efi"
 else
     mmd -i "$disk" ::/EFI "$dir"
@@ -37,8 +37,13 @@ if [[ $# -ge 4 ]]; then
     openssl x509 -inform DER -in "$3" -out "$tmp/db.pem"
     sbverify --cert "$tmp/db.pem" "$image"
     guid=8fa591c4-dc67-4d6f-8fb3-39dddec3a259
-    if [[ $# == 5 ]]; then
-        trust=(--add-mok "$guid" "$tmp/db.pem" --append-boot-filepath '\EFI\UefiSeven\shimx64.efi')
+    if [[ $# -ge 5 ]]; then
+        trust=(--append-boot-filepath '\EFI\UefiSeven\shimx64.efi')
+        if [[ $# == 6 ]]; then
+            trust+=(--set-json "$6")
+        else
+            trust+=(--add-mok "$guid" "$tmp/db.pem")
+        fi
         mcopy -i "$disk" "$4" ::/EFI/Microsoft/Boot/bootmgfw.efi
     else
         trust=(--add-db "$guid" "$tmp/db.pem")
@@ -50,6 +55,11 @@ if [[ $# -ge 4 ]]; then
 else
     cp /usr/share/OVMF/OVMF_VARS_4M.fd "$tmp/vars.fd"
 fi
+# The second shim test starts with the actual request emitted on Windows.
+# Never send any keyboard input. Merely seeing a request must not grant trust.
+if [[ $# == 6 ]]; then
+    virt-fw-vars -i "$tmp/vars.fd" --output-json "$tmp/before.json"
+fi
 status=0
 timeout --kill-after=5 25 qemu-system-x86_64 \
     -machine "$machine,accel=tcg" "${extra[@]}" -m 512 -nodefaults -no-reboot -nic none \
@@ -59,6 +69,26 @@ timeout --kill-after=5 25 qemu-system-x86_64 \
     -drive "if=virtio,format=raw,file=$disk" || status=$?
 # The firmware falls back to its menu after the expected load failure.
 if [[ $status != 124 && $status != 0 ]]; then exit "$status"; fi
+if [[ $# == 6 ]]; then
+    virt-fw-vars -i "$tmp/vars.fd" --output-json "$tmp/after.json"
+    tail -c 1200 "$tmp/serial"
+    python3 - "$tmp" <<'PY'
+import json, pathlib, sys
+def read(name):
+    store = json.loads((pathlib.Path(sys.argv[1]) / name).read_text())
+    return {v['name']: v['data'] for v in store['variables']}
+before, after = read('before.json'), read('after.json')
+assert before.get('MokNew') and before.get('MokAuth'), 'Missing enrollment request'
+assert not after.get('MokNew'), 'MokManager did not consume the request'
+assert after.get('MokList') == before.get('MokList'), 'MOK changed without approval'
+PY
+    if mdir -i "$disk" "$dir/UefiSeven.log" >/dev/null 2>&1; then
+        echo 'UefiSeven executed without MOK approval' >&2
+        exit 1
+    fi
+    echo 'MokManager consumed the request and kept the key unenrolled.'
+    exit 0
+fi
 if ! mcopy -i "$disk" "$dir/UefiSeven.log" "$tmp/log"; then
     tail -c 2000 "$tmp/serial"
     exit 1

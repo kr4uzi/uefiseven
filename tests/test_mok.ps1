@@ -54,10 +54,15 @@ $vars.Remove('MokNew')
 $sim.Fail = ''
 Submit-MokRequest $list $auth
 if (!$vars.MokNew -or !$vars.MokAuth -or (Test-MokCertificate $Certificate)) { throw 'Pending request was treated as enrolled' }
+# Only synthetic test material crosses to OVMF. Never export a real password.
+$pending = foreach ($name in 'MokNew', 'MokAuth') {
+    @{ name = $name; guid = $owner; attr = 7; data = [BitConverter]::ToString($vars[$name]).Replace('-', '') }
+}
+@{ version = 2; variables = $pending } | ConvertTo-Json -Depth 4 | Set-Content -Encoding ASCII .\pending.json
 $vars.MokListRT = $vars.MokNew
 if (!(Test-MokCertificate $Certificate)) { throw 'MOK not found' }
 
-$folder = Join-Path $Temp 'EFI\UefiSeven'
+$folder = Join-Path $Temp 'conflicts\UefiSeven'
 $files = @{ 'UefiSeven.cer' = $Certificate.RawData; 'grubx64.efi' = [byte[]]@(1,2,3) }
 Copy-ShimFiles $folder $files
 Copy-ShimFiles $folder $files

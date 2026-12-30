@@ -78,6 +78,7 @@ jobs:
             test-images/UefiSeven.efi
             test-images/UefiSeven.signed.efi
             test-images/UefiSeven.cer
+            test-images/pending.json
           if-no-files-found: error
           retention-days: 1
 
@@ -99,16 +100,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86 python3-virt-firmware sbsigntool
           bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
             test-images/UefiSeven.cer test-images/UefiSeven.efi
-      - name: Boot Ubuntu shim with a disposable MOK and reject an unsigned child
+      - name: Boot Debian shim with a disposable MOK and reject an unsigned child
         run: |
-          mkdir shim-test
-          curl --retry 3 -fsSL -o shim-test/shim.deb \
-            https://archive.ubuntu.com/ubuntu/pool/main/s/shim-signed/shim-signed_1.59+15.8-0ubuntu2_amd64.deb
-          echo 'f8ed71ce2d91a304b6d5eb84997f846f331b554578bc02dbfe78e13ad8ac81a9  shim-test/shim.deb' | sha256sum -c -
-          dpkg-deb -x shim-test/shim.deb shim-test
-          shim=shim-test/usr/lib/shim
-          sha256sum "$shim/shimx64.efi.dualsigned" "$shim/mmx64.efi"
-          sbverify --list "$shim/shimx64.efi.dualsigned"
-          sbverify --list "$shim/mmx64.efi"
+          bash SecureBoot/get-shim.sh
+          sbverify --list shim/shimx64.efi.signed | tee shim-signatures.txt
+          grep -F 'Microsoft Corporation UEFI CA 2011' shim-signatures.txt
+          grep -F 'Microsoft UEFI CA 2023' shim-signatures.txt
+          sbverify --list shim/mmx64.efi.signed
           bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
-            test-images/UefiSeven.cer test-images/UefiSeven.efi "$shim"
+            test-images/UefiSeven.cer test-images/UefiSeven.efi shim
+      - name: Check that MokManager consumes a pending request without silently enrolling it
+        run: |
+          bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
+            test-images/UefiSeven.cer test-images/UefiSeven.efi shim \
+            test-images/pending.json
