@@ -660,8 +660,9 @@ UefiMain (
   EFI_FILE_IO_INTERFACE   *Volume;
 
   //
-  // Firmware may already own page zero and use it for its INT 10h vector.
-  // Freeing that allocation can erase the very handler we want to detect.
+  // Hold an acquired page zero through Launch even if video setup fails.
+  // On OVMF 2025.02, releasing it early can cause bootmgfw error 0xc000000d
+  // with an empty INT 10h vector. Never free a firmware-owned page.
   //
   IvtAddress = IVT_ADDRESS;
   IvtAllocationStatus = gBS->AllocatePages (AllocateAddress, EfiBootServicesCode, 1, &IvtAddress);

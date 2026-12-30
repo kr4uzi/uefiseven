@@ -7,6 +7,12 @@ UefiSeven preserves an existing INT 10h handler by default. When the
 vector is empty, it can provide a small VBE handler without enabling CSM
 or installing a Windows driver.
 
+UefiSeven requests the first 4 KiB of physical memory for the interrupt
+vector table. If successful, it holds that page through Windows Boot Manager
+even when video setup is skipped. On OVMF 2025.02, releasing it early
+reproduced boot error `0xc000000d` with an empty INT 10h vector. The handler
+and VBE data use separate memory.
+
 UefiSeven prefers the monitor’s advertised resolution if GOP supports it.
 Otherwise it keeps the current usable firmware mode. It exposes the full
 framebuffer with its real pitch and color order. VBE/DDC can return a
@@ -108,6 +114,9 @@ mtype -i pe31.img@@1M ::/EFI/Boot/UefiSeven.log
 
 Look for `UEFISEVEN_WPEINIT_0` on COM1 and a visible command prompt.
 The marker confirms that WinPE ran `startnet.cmd` and `wpeinit` returned zero.
+Score display output separately by checking the prompt and typed text.
+Crash graphics require their own test with a readable, expected stop code
+in a disposable VM. Neither the serial marker nor a working desktop proves it.
 WinPE loads its built-in `msports.inf` to bind the serial port. A missing marker
 can also mean a serial port problem. Use the log to confirm which handler ran.
 For an automated display test, use a fresh disk and an OVMF build with an
@@ -143,6 +152,8 @@ GitHub Actions runs these checks on each pull request.
   invalid requests, a withdrawn mode and interrupt returns.
 - `bash tests/test_efi.sh ../edk2` checks the production file, loader and display
   code with mock EFI services and sanitizers on x86-64 Linux. It also checks
+  page-zero ownership and vector preservation at handoff and on return when
+  no GOP is usable or firmware already owns the page. The display tests cover
   the complete path from GOP selection to VBE tables, including multiple
   outputs, EDID validation, padded rows, stale console modes and loader changes.
 - `bash tests/smoke_ovmf.sh ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi`
