@@ -1,8 +1,7 @@
 ;------------------------------------------------------------------------------
 ; @file
-; A minimal Int10h stub that allows the Windows 7 SP1 default VGA driver to
-; 'swithc' to the 1024x768x32 video mode on devices that do not have a VGA ROM
-; or Int10h handler.
+; Provide the firmware's linear mode to the Windows 7 VGA driver.
+; QEMU standard VGA also supports the planar mode used for stop screens.
 ;
 ; Adapted from VbeShim.asm from the Qemu project.
 ;
@@ -166,9 +165,18 @@ SetMode:
 
   ; Only the mode already configured by the EFI application is available.
   cmp        bx, 0x40f1
-  je         Success
-  DebugLog   StrUnknownMode
-  jmp        Unsupported
+  jne        Unsupported
+  cmp        byte [cs:QemuVga], 1
+  jne        Success
+  call       QemuLinearMode
+  jnz        Success
+  ; DISPI retains the firmware geometry while VGA is active.
+  push       dx
+  mov        dx, 0x1cf
+  mov        ax, 0x41      ; enable DISPI and the linear framebuffer
+  out        dx, ax
+  pop        dx
+  jmp        Success
 
 
 GetMode:
@@ -181,7 +189,25 @@ GetMode:
   DebugLog   StrEnterGetMode
 
   mov        bx, 0x40f1
-  jmp        Success ; ax=0x4f
+  cmp        byte [cs:QemuVga], 1
+  jne        Success
+  call       QemuLinearMode
+  jnz        Success
+  mov        bx, 0x12
+  jmp        Success
+
+; ZF is set while the QEMU linear display is disabled.
+; Keep DISPI_ENABLE selected for an immediately following mode restore.
+QemuLinearMode:
+  push       dx
+  mov        dx, 0x1ce
+  mov        ax, 4
+  out        dx, ax
+  inc        dx
+  in         ax, dx
+  test       al, 1
+  pop        dx
+  ret
 
 
 GetPmCapabilities:
@@ -270,12 +296,12 @@ SetModeLegacy:
   ; Outputs:
   ;   AL    = video mode flag (20h for mode > 7, 30h for 0-5,7 and 3Fh for 6)
   ; Notes:
-  ;   We only pretend to do something here, don't set any modes.
+  ;   Only the verified QEMU VGA adapter can change hardware modes.
   DebugLog   StrEnterSetModeLegacy
 
   cmp        al, 0x03     ; 80x25 chars @ 720x400x16
   je         SetKnownModeLegacy1
-  cmp        al, 0x12     ; 80x30 chars @ 640x480x256
+  cmp        al, 0x12     ; 640x480, four VGA planes
   je         SetKnownModeLegacy2
   DebugLog   StrUnknownMode
   iret                    ; unsupported legacy mode, no changes
@@ -283,7 +309,80 @@ SetKnownModeLegacy1:
   mov        al, 0x30     ; return success value
   jmp        SetModeLegacyDone
 SetKnownModeLegacy2:
-  mov        al, 0x20     ; return success value
+  mov        al, 0x20
+  cmp        byte [cs:QemuVga], 1
+  jne        SetModeLegacyDone
+
+  ; BOOTVID draws at A000:0000 in four planes, 80 bytes per scanline.
+  ; Release DISPI first or QEMU forces chained, packed pixels.
+  pusha
+  push       ds
+  push       cs
+  pop        ds
+  cld
+  mov        dx, 0x1ce
+  mov        ax, 4
+  out        dx, ax
+  inc        dx
+  xor        ax, ax
+  out        dx, ax
+
+  ; Standard 640x480 timings and planar memory layout.
+  mov        dx, 0x3c2
+  mov        al, 0xe3
+  out        dx, al
+  mov        si, .seq
+  mov        dx, 0x3c4
+  mov        cx, 5
+  call       .indexed
+  mov        dx, 0x3d4
+  mov        ax, 0x0e11    ; unlock protected CRTC registers
+  out        dx, ax
+  mov        cx, 25
+  call       .indexed
+  mov        dx, 0x3ce
+  mov        cx, 9
+  call       .indexed
+  ; Reset the attribute flip-flop. BOOTVID supplies the palette.
+  mov        dx, 0x3da
+  in         al, dx
+  mov        dx, 0x3c0
+  mov        cx, 5
+  mov        bl, 0x10
+.ac:
+  mov        al, bl
+  out        dx, al
+  lodsb
+  out        dx, al
+  inc        bl
+  loop       .ac
+  mov        al, 0x20
+  out        dx, al
+  pop        ds
+  popa
+  jmp        SetModeLegacyDone
+
+.indexed:
+  xor        bx, bx
+.next:
+  lodsb
+  mov        ah, al
+  mov        al, bl
+  out        dx, ax
+  inc        bl
+  loop       .next
+  ret
+
+.seq:
+  db 0x03, 0x01, 0x0f, 0x00, 0x06
+  ; CRTC 00h..18h
+  db 0x5f, 0x4f, 0x50, 0x82, 0x54, 0x80, 0x0b, 0x3e
+  db 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+  db 0xea, 0x8c, 0xdf, 0x28, 0x00, 0xe7, 0x04, 0xe3, 0xff
+  ; Graphics controller 00h..08h, then attribute controller 10h..14h
+  db 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0f, 0xff
+  db 0x01, 0x00, 0x0f, 0x00, 0x00
+
 SetModeLegacyDone:
   DebugLog   StrExitSuccess
   iret
@@ -399,6 +498,9 @@ StrInterruptHandlerEntry:
   db 'InterruptHandlerEntry', 0x0a, 0
 %endif
 
-; The EFI producer fills the last 128 bytes in either build.
+; The EFI producer fills the private adapter flag and EDID at the end
+; of both release and debug images. Neither belongs to a public VBE table.
+QemuVga:
+db 0
 EdidBlock:
 times 128 db 0

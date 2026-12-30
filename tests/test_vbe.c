@@ -8,11 +8,13 @@
 #define IMAGE_SIZE sizeof(INT10H_HANDLER)
 #include "Display.h"
 #include <Protocol/EdidActive.h>
+#include <IndustryStandard/Pci22.h>
+#include <Protocol/PciIo.h>
 #include "Filesystem.h"
 
 EFI_SYSTEM_TABLE *gST;
 EFI_BOOT_SERVICES *gBS;
-EFI_GUID gEfiGraphicsOutputProtocolGuid;
+EFI_GUID gEfiGraphicsOutputProtocolGuid, gEfiPciIoProtocolGuid;
 EFI_GUID gEfiEdidActiveProtocolGuid;
 EFI_GUID gEfiUgaDrawProtocolGuid;
 EFI_GUID gEfiConsoleControlProtocolGuid;
@@ -42,6 +44,18 @@ typedef struct {
   unsigned queries, changes;
 } OUTPUT;
 
+static EFI_PCI_IO_PROTOCOL pci[2];
+static PCI_TYPE00 devices[2];
+static UINTN pci_count;
+static EFI_STATUS pci_status;
+
+static EFI_STATUS EFIAPI read_pci(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL_WIDTH width,
+                                  UINT32 offset, UINTN count, VOID *buffer) {
+  assert(offset == 0 && width == EfiPciIoWidthUint32 && count * 4 == sizeof(PCI_TYPE00));
+  if (!EFI_ERROR(pci_status)) memcpy(buffer, &devices[io - pci], sizeof(PCI_TYPE00));
+  return pci_status;
+}
+
 static EFI_HANDLE outputs[3];
 static UINTN count;
 static UINT8 edid[128] = { 0, 255, 255, 255, 255, 255, 255, 0, [18] = 1, [19] = 4 };
@@ -53,7 +67,8 @@ static void checksum(void) {
 
 static EFI_STATUS EFIAPI protocol(EFI_HANDLE handle, EFI_GUID *guid, VOID **out) {
   OUTPUT *display = handle;
-  if (guid == &gEfiGraphicsOutputProtocolGuid) *out = &display->gop;
+  if (guid == &gEfiPciIoProtocolGuid) *out = handle;
+  else if (guid == &gEfiGraphicsOutputProtocolGuid) *out = &display->gop;
   else if (guid == &gEfiEdidActiveProtocolGuid && display->edid.Edid) *out = &display->edid;
   else return EFI_UNSUPPORTED;
   return EFI_SUCCESS;
@@ -61,7 +76,15 @@ static EFI_STATUS EFIAPI protocol(EFI_HANDLE handle, EFI_GUID *guid, VOID **out)
 
 static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOID *key,
                                 UINTN *n, EFI_HANDLE **handles) {
-  assert(type == ByProtocol && guid == &gEfiGraphicsOutputProtocolGuid);
+  assert(type == ByProtocol);
+  if (guid == &gEfiPciIoProtocolGuid) {
+    if (!pci_count) return EFI_NOT_FOUND;
+    *n = pci_count;
+    *handles = AllocatePool(*n * sizeof(EFI_HANDLE));
+    for (UINTN i = 0; i < *n; i++) (*handles)[i] = &pci[i];
+    return EFI_SUCCESS;
+  }
+  assert(guid == &gEfiGraphicsOutputProtocolGuid);
   if (!count) return EFI_NOT_FOUND;
   *n = count;
   *handles = AllocatePool(count * sizeof(EFI_HANDLE));
@@ -149,6 +172,56 @@ static void test_layout(UINT32 width, UINT32 height, UINT32 pitch,
   memset(image, 0x90, sizeof(image));
   assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0000) == EFI_UNSUPPORTED);
   assert(image[0] == 0x90);
+}
+
+static BOOLEAN qemu_flag(UINT8 *image) {
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_SUCCESS);
+  return image[IMAGE_SIZE - EDID_BLOCK_SIZE - 1];
+}
+
+static void test_vga_decoding(void) {
+  OUTPUT d;
+  UINT8 image[IMAGE_SIZE];
+  setup(&d, 1280, 800, 1280);
+  gST->ConsoleOutHandle = &d;
+  assert(PrepareVbeDisplay() == EFI_SUCCESS);
+  assert(!qemu_flag(image));
+  pci[0].Pci.Read = pci[1].Pci.Read = read_pci;
+  PCI_TYPE00 vga = {
+    .Hdr = { .VendorId = 0x1234, .DeviceId = 0x1111, .ClassCode = {0, 0, 3}, .Command = 3 },
+    .Device = { .Bar = {0x80000008}, .SubsystemVendorID = 0x1af4, .SubsystemID = 0x1100 }
+  };
+  pci_count = 1;
+  devices[0] = vga;
+  assert(qemu_flag(image));
+  d.info[0].HorizontalResolution = 1272; // Padded GOP cannot be restored.
+  RefreshVbeMode(NULL, image);
+  assert(!image[IMAGE_SIZE - EDID_BLOCK_SIZE - 1] && !qemu_flag(image));
+  d.info[0].HorizontalResolution = 1280;
+  assert(qemu_flag(image));
+  d.mode.FrameBufferBase = 0x90000000;
+  RefreshVbeMode(NULL, image);
+  assert(!image[IMAGE_SIZE - EDID_BLOCK_SIZE - 1] && !qemu_flag(image));
+  d.mode.FrameBufferBase = 0x80000000;
+  devices[0].Hdr.ClassCode[1] = 0x80; // MMIO-only Bochs with the same PCI ID.
+  assert(!qemu_flag(image));
+  devices[0] = vga;
+  devices[0].Hdr.Command = 2; // No I/O decoding.
+  assert(!qemu_flag(image));
+  devices[0] = vga;
+  devices[0].Hdr.VendorId = 0x8086;
+  assert(!qemu_flag(image));
+  devices[0] = devices[1] = vga;
+  pci_status = EFI_DEVICE_ERROR;
+  assert(!qemu_flag(image));
+  pci_status = EFI_SUCCESS;
+  pci_count = 2;
+  devices[1].Device.Bar[0] = 0x90000008;
+  assert(!qemu_flag(image)); // Ambiguous legacy port routing.
+  devices[1].Hdr.ClassCode[2] = 0;
+  devices[1].Hdr.ClassCode[1] = 1;
+  assert(!qemu_flag(image)); // PCI legacy VGA decoder.
+  pci_count = 0;
 }
 
 static void test_outputs(void) {
@@ -312,6 +385,7 @@ int main(void) {
   test_layout(1366, 768, 1408, PixelBlueGreenRedReserved8BitPerColor, 16, 0);
   test_layout(1024, 768, 1088, PixelBlueGreenRedReserved8BitPerColor, 16, 0);
   checksum();
+  test_vga_decoding();
   test_outputs();
   test_console_splitter();
   test_native_edid();

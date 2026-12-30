@@ -20,6 +20,8 @@
 #include "Int10hHandler.h"
 #include "Version.h"
 #include <Guid/GlobalVariable.h>
+#include <IndustryStandard/Pci22.h>
+#include <Protocol/PciIo.h>
 
 
 /**
@@ -51,6 +53,69 @@ VOID
 FillVbeMode (
   IN OUT VBE_INFO  *VbeInfoFull
   );
+
+
+// The one private byte immediately before the EDID block is zero by default.
+#define QEMU_VGA_FLAG  (sizeof (INT10H_HANDLER) - EDID_BLOCK_SIZE - 1)
+
+// Re-enabling QEMU DISPI rounds width down to eight pixels and resets
+// virtual width to visible width. Only switch layouts we can restore.
+STATIC
+BOOLEAN
+QemuVgaLayout (
+  VOID
+  )
+{
+  return ((mDisplayInfo.HorizontalResolution & 7) == 0) &&
+         (mDisplayInfo.HorizontalResolution == mDisplayInfo.PixelsPerScanLine) &&
+         (mDisplayInfo.PixelFormat == PixelBlueGreenRedReserved8BitPerColor);
+}
+
+
+/** Only QEMU standard VGA can use this mode switch. The MMIO-only Bochs
+    adapter shares its PCI ID. Legacy VGA ports are global, so require a
+    single decoding VGA function and match its framebuffer to the GOP. **/
+STATIC
+BOOLEAN
+IsQemuVga (
+  VOID
+  )
+{
+  EFI_HANDLE           *Handles;
+  EFI_PCI_IO_PROTOCOL  *Pci;
+  PCI_TYPE00           Device;
+  UINTN                Count;
+  UINTN                Index;
+  UINTN                Decoders;
+  BOOLEAN              Match;
+
+  if (!QemuVgaLayout () ||
+      EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiPciIoProtocolGuid, NULL, &Count, &Handles))) {
+    return FALSE;
+  }
+  Decoders = 0;
+  Match = FALSE;
+  for (Index = 0; Index < Count; Index++) {
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiPciIoProtocolGuid, (VOID **)&Pci)) ||
+        EFI_ERROR (Pci->Pci.Read (Pci, EfiPciIoWidthUint32, 0, sizeof (Device) / sizeof (UINT32), &Device))) {
+      Match = FALSE;
+      break;
+    }
+    if ((!IS_CLASS2 (&Device, PCI_CLASS_DISPLAY, PCI_CLASS_DISPLAY_VGA) && !IS_PCI_OLD_VGA (&Device)) ||
+        ((Device.Hdr.Command & EFI_PCI_COMMAND_IO_SPACE) == 0)) {
+      continue;
+    }
+    Decoders++;
+    Match = IS_PCI_VGA (&Device) && ((Device.Hdr.HeaderType & HEADER_LAYOUT_CODE) == HEADER_TYPE_DEVICE) &&
+            (Device.Hdr.VendorId == 0x1234) && (Device.Hdr.DeviceId == 0x1111) &&
+            (Device.Device.SubsystemVendorID == 0x1AF4) && (Device.Device.SubsystemID == 0x1100) &&
+            ((Device.Hdr.Command & EFI_PCI_COMMAND_MEMORY_SPACE) != 0) &&
+            ((Device.Device.Bar[0] & 7) == 0) &&
+            ((Device.Device.Bar[0] & 0xFFFFFFF0) == mDisplayInfo.FrameBufferBase);
+  }
+  FreePool (Handles);
+  return Match && (Decoders == 1);
+}
 
 
 /** Build the complete handler before touching its real-mode destination.
@@ -92,6 +157,7 @@ BuildVbeImage (
   // The assembly reserves these two blocks with NOPs, not zeroes.
   Segment = (UINT32)Target << 12;
   CopyMem (Image, INT10H_HANDLER, sizeof (INT10H_HANDLER));
+  Image[QEMU_VGA_FLAG] = IsQemuVga ();
   CopyVbeEdid (Image + sizeof (INT10H_HANDLER) - EDID_BLOCK_SIZE);
   VbeInfoFull = (VBE_INFO *)Image;
   ZeroMem (VbeInfoFull, sizeof (*VbeInfoFull));
@@ -183,9 +249,13 @@ RefreshVbeMode (
 
   Info = (VBE_INFO *)Context;
   if (!ReadGopMode (mDisplayInfo.GOP) || !CanDescribeVbeMode ()) {
+    ((UINT8 *)Context)[QEMU_VGA_FLAG] = FALSE;
     // Withdraw the mode rather than publish a stale physical address.
     ZeroMem (Info, sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO));
     return;
+  }
+  if (!QemuVgaLayout () || (((VBE_MODE_INFO *)(Info + 1))->LfbAddress != mDisplayInfo.FrameBufferBase)) {
+    ((UINT8 *)Context)[QEMU_VGA_FLAG] = FALSE;
   }
   FillVbeMode (Info);
 }

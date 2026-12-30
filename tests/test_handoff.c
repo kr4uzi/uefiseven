@@ -19,7 +19,7 @@ static UINTN ivt_base(void) { return requested ? (UINTN)ivt : IVT_ADDRESS; }
 EFI_GUID gEfiFileInfoGuid, gEfiLoadedImageProtocolGuid, gEfiSimpleFileSystemProtocolGuid;
 EFI_GUID gEfiLegacyRegionProtocolGuid, gEfiLegacyRegion2ProtocolGuid;
 EFI_GUID gEfiGraphicsOutputProtocolGuid, gEfiEdidActiveProtocolGuid;
-EFI_GUID gEfiUgaDrawProtocolGuid, gEfiConsoleControlProtocolGuid;
+EFI_GUID gEfiUgaDrawProtocolGuid, gEfiConsoleControlProtocolGuid, gEfiPciIoProtocolGuid;
 EFI_SYSTEM_TABLE *gST;
 EFI_BOOT_SERVICES *gBS;
 

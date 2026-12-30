@@ -25,6 +25,13 @@ Windows loader can change resolution independently of the UEFI console.
 If low memory is exhausted, the legacy video ROM location is a fallback
 with a fixed mode table. That fallback cannot track later mode changes.
 
+On QEMU standard VGA, Windows 7 requests legacy mode 12h for the stop
+screen. The handler switches from the linear framebuffer to planar
+640×480, 16-color VGA on that request. Normal startup keeps the GOP
+resolution. This switch requires a single enabled VGA adapter matching
+QEMU's PCI and subsystem IDs, with a matching framebuffer and a supported
+pixel layout. It cannot supply VGA registers on a GOP-only display.
+
 Int10h handler comes with a macro, when enabled before compiling, that will enable serial console output which can be used to debug the handler itself.
 
 ## Installing Windows 7 x64
@@ -133,6 +140,19 @@ types into Notepad and checks its Find dialog. With an already signed disk
 and matching pre-enrolled firmware variables, add
 `--secure-boot --vars /path/to/vars.fd` to require `SecureBoot=1`.
 
+To check crash graphics independently, install `python3-hivex` and
+`wimtools` and use the distribution's Python on the same fresh disk.
+
+```sh
+/usr/bin/python3 tests/smoke_pe31_display.py pe31.img --crash-screen --screenshot stop.ppm
+```
+
+This deliberately stops the isolated VM. It enables the Windows keyboard
+crash shortcut only in the temporary copy of the WinPE image. After the
+serial marker, it sends the shortcut to the guest and checks for a
+640×480 frame with the manual crash message and `STOP: 0x000000E2`.
+It does not require a working desktop. The same Secure Boot options apply.
+
 **Hardware limit.** This test passes with QEMU standard VGA and CSM off.
 Use `--no-vga` to repeat it with only a Bochs MMIO display. The stock
 WinPE 3.1 VGA driver probes legacy VGA registers before querying VBE.
@@ -149,13 +169,15 @@ GitHub Actions runs these checks on each pull request.
 
 - `python3 tests/test_int10h.py -v` requires NASM and Python Unicorn 2.1.4.
   It emulates the assembled handler at both addresses, including VBE/DDC,
-  invalid requests, a withdrawn mode and interrupt returns.
+  invalid requests, a withdrawn mode, interrupt returns, the QEMU mode 12h
+  switch and restoration of the linear framebuffer.
 - `bash tests/test_efi.sh ../edk2` checks the production file, loader and display
   code with mock EFI services and sanitizers on x86-64 Linux. It also checks
   page-zero ownership and vector preservation at handoff and on return when
   no GOP is usable or firmware already owns the page. The display tests cover
   the complete path from GOP selection to VBE tables, including multiple
-  outputs, EDID validation, padded rows, stale console modes and loader changes.
+  outputs, EDID validation, padded rows, stale console modes, loader changes
+  and PCI checks for safe access to legacy VGA ports.
 - `bash tests/smoke_ovmf.sh ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi`
   boots a disposable FAT disk under QEMU, checks that the firmware video
   handler is preserved and verifies the missing-loader log.

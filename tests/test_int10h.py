@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from unicorn import Uc, UC_ARCH_X86, UC_MODE_16
+from unicorn import Uc, UC_ARCH_X86, UC_HOOK_INSN, UC_MODE_16
 from unicorn import x86_const as x86
 
 SOURCE = Path(__file__).resolve().parents[1] / 'UefiSevenPkg/Platform/UefiSeven'
@@ -68,7 +68,8 @@ class Int10h(unittest.TestCase):
             self.assertNotIn(b'\n', header.read_bytes().replace(b'\r\n', b''))
 
     def invoke(self, ax, bx=0x1234, cx=0x4567, *, expected, mode=None, copy=b'', debug=False,
-               dx=0xabcd, es=0x3000, di=0x200, edid=None, base=ROM, valid=True):
+               dx=0xabcd, es=0x3000, di=0x200, edid=None, base=ROM, valid=True,
+               qemu=False, linear=True):
         cpu = Uc(UC_ARCH_X86, UC_MODE_16)
         cpu.mem_map(0, 1 << 20)
         image = assemble('-DDEBUG') if debug else self.image
@@ -76,6 +77,21 @@ class Int10h(unittest.TestCase):
         cpu.mem_write(base, b'I' * 256 + b'M' * 256 if valid else bytes(512))
         if edid is not None:
             cpu.mem_write(base + len(image) - EDID_SIZE, edid)
+        # The PCI check in the EFI producer sets only this private byte.
+        if qemu:
+            cpu.mem_write(base + len(image) - EDID_SIZE - 1, b'\x01')
+        writes = []
+
+        def read_port(cpu, port, size, data):
+            self.assertIn((port, size), ((0x3da, 1), (0x1cf, 2)))
+            return 0x41 if linear and port == 0x1cf else 0
+
+        def write_port(cpu, port, size, value, data):
+            writes.append((port, size, value))
+
+        if not debug:
+            cpu.hook_add(UC_HOOK_INSN, read_port, None, 1, 0, x86.UC_X86_INS_IN)
+            cpu.hook_add(UC_HOOK_INSN, write_port, None, 1, 0, x86.UC_X86_INS_OUT)
         buffer = (es << 4) + di
         start = max(buffer - 1, 0)
         end = min(buffer + 257, 1 << 20)
@@ -95,6 +111,29 @@ class Int10h(unittest.TestCase):
             self.assertEqual(cpu.reg_read(getattr(x86, 'UC_X86_REG_' + name)), value, name)
         expected_bytes = b'?' * (buffer - start) + copy + b'?' * (end - buffer - len(copy))
         self.assertEqual(cpu.mem_read(start, end - start), expected_bytes)
+
+        if not qemu:
+            self.assertEqual(writes, [])
+        return writes
+
+    def test_qemu_crash_mode(self):
+        for base in (ROM, 0x9d000):
+            ports = self.invoke(0x12, base=base, expected=0x20, qemu=True)
+            self.assertEqual(ports[:2], [(0x1ce, 2, 4), (0x1cf, 2, 0)])
+            self.assertIn((0x3c4, 2, 0x0604), ports)   # planar, no chain 4
+            self.assertIn((0x3d4, 2, 0x4f01), ports)   # 80 columns
+            self.assertIn((0x3d4, 2, 0xdf12), ports)   # 480 lines with overflow
+            self.assertIn((0x3d4, 2, 0x2813), ports)   # 80 bytes per plane per line
+            self.assertIn((0x3ce, 2, 0x0506), ports)   # A0000 aperture
+            self.assertEqual(ports[-1], (0x3c0, 1, 0x20))
+            self.invoke(0x4f03, expected=0x4f, qemu=True, base=base, mode=0x12, linear=False)
+            for active in (False, True):
+                writes = self.invoke(0x4f02, bx=0x40f1, expected=0x4f, base=base,
+                                     qemu=True, linear=active)
+                # An already active linear framebuffer must not be cleared.
+                self.assertEqual(writes, [(0x1ce, 2, 4)] + ([] if active else [(0x1cf, 2, 0x41)]))
+            self.invoke(0x4f03, expected=0x4f, qemu=True, base=base, mode=0x40f1)
+            self.assertEqual(self.invoke(3, expected=0x30, qemu=True, base=base), [])
 
     def test_unsupported(self):
         for ax in (0x4f01, 0x4f02, 0x4f10, 0x4f15, 0x4fff):
