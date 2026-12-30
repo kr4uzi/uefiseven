@@ -64,6 +64,11 @@ function Submit-MokRequest([byte[]]$List, [byte[]]$Auth) {
     }
 }
 
+# Win32_Volume can omit a mounted EFI System Partition in WinPE.
+function Get-MokDriveInfo([string]$Root) {
+    return [IO.DriveInfo]$Root
+}
+
 function Invoke-BcdEdit {
     $output = & "$env:SystemRoot\System32\bcdedit.exe" @args
     if ($LASTEXITCODE -ne 0) { throw "BCDEdit failed: $output" }

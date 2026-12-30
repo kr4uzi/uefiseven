@@ -22,10 +22,10 @@ if ($CheckOnly) {
     return Test-MokCertificate $cert
 }
 if ($StageOnly -and $RegisterShim) { throw 'StageOnly cannot change firmware boot order.' }
-$volume = Get-WmiObject -Class Win32_Volume -Filter "DriveLetter='$($DriveLetter):'"
 $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath("$($DriveLetter):\")
+$volume = Get-MokDriveInfo $root
 $manager = [IO.Path]::Combine($root, 'EFI\Microsoft\Boot\bootmgfw.efi')
-if ($volume.FileSystem -ne 'FAT32' -or ![IO.File]::Exists($manager)) {
+if (!$volume.IsReady -or $volume.DriveFormat -ne 'FAT32' -or ![IO.File]::Exists($manager)) {
     throw 'Select the mounted FAT32 Windows EFI System Partition.'
 }
 if ([IO.File]::Exists([IO.Path]::Combine($root, 'EFI\Microsoft\Boot\bootmgfw.original.efi'))) {

@@ -118,7 +118,13 @@ try {
         Expect-Failure 'different certificate' { & $prepare -DriveLetter $drive -CertificatePath $kekFile }
 
         # Exercise the real package verifier, signed image and staging command.
-        # The PSDrive is the only partition visible to the staging test.
+        # The staging PSDrive is a directory on the runner's NTFS disk.
+        # Substitute only its volume metadata. The WinPE test uses real DriveInfo.
+        function Get-TestDriveInfo([string]$Root) {
+            if ($Root.TrimEnd('\') -ne $temp) { throw 'Wrong staging directory' }
+            [pscustomobject]@{ IsReady = $state.Ready; DriveFormat = $state.FileSystem }
+        }
+        Set-Alias -Scope Local -Name Get-MokDriveInfo -Value Get-TestDriveInfo
         $request = Join-Path $tools 'Request-UefiSevenMok.ps1'
         $getShim = Join-Path $tools 'Get-UefiSevenShim.ps1'
         $line = Get-Content "$tools\shim-packages.txt" | Select-Object -First 1
@@ -128,8 +134,16 @@ try {
         & $getShim
         $null = New-Item -ItemType Directory -Path "$temp\EFI\Microsoft\Boot" -Force
         $manager = "$temp\EFI\Microsoft\Boot\bootmgfw.efi"
-        [IO.File]::WriteAllBytes($manager, [byte[]]@(5,6))
         $argsMok = @{ DriveLetter = $drive; StageOnly = $true; Confirm = $false }
+        $state.Ready = $true
+        Expect-Failure 'mounted FAT32' { & $request @argsMok } # No boot manager
+        [IO.File]::WriteAllBytes($manager, [byte[]]@(5,6))
+        $state.Ready = $false
+        Expect-Failure 'mounted FAT32' { & $request @argsMok }
+        $state.Ready = $true
+        $state.FileSystem = 'NTFS'
+        Expect-Failure 'mounted FAT32' { & $request @argsMok }
+        $state.FileSystem = 'FAT32'
         Expect-Failure 'selected certificate' { & $request @argsMok -CertificatePath $kekFile }
         & $request @argsMok -WhatIf
         if (Test-Path "$temp\EFI\UefiSeven\shimx64.efi") { throw 'WhatIf staged shim' }
