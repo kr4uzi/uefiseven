@@ -1,47 +1,28 @@
-#Requires -Version 5.1
-[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', DefaultParameterSetName = 'Install')]
+#Requires -Version 2.0
+[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High', DefaultParameterSetName = 'Install')]
 param(
     [string]$CertificatePath = '.\UefiSeven.cer',
-    [Parameter(ParameterSetName = 'Check', Mandatory)][switch]$CheckOnly,
+    [Parameter(ParameterSetName = 'Check', Mandatory = $true)][switch]$CheckOnly,
     [Parameter(ParameterSetName = 'Install')][ValidatePattern('^[0-9a-fA-F]{40}$')]
     [string]$KekThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
-. "$PSScriptRoot\Common.ps1"
-
-# EFI_SIGNATURE_LIST can hold multiple signatures, each with its own owner GUID.
-# Compare the type and the complete payload, independent of the enrolling owner.
-function Read-Signatures([byte[]]$Bytes) {
-    $offset = 0
-    while ($offset -lt $Bytes.Length) {
-        if ($Bytes.Length - $offset -lt 28) { throw 'Truncated EFI signature list.' }
-        $type = [guid]::new([byte[]]$Bytes[$offset..($offset + 15)])
-        $size = [BitConverter]::ToUInt32($Bytes, $offset + 16)
-        $header = [BitConverter]::ToUInt32($Bytes, $offset + 20)
-        $step = [BitConverter]::ToUInt32($Bytes, $offset + 24)
-        $entries = [long]$size - 28 - $header
-        if ($size -gt $Bytes.Length - $offset -or $step -le 16 -or
-            $entries -lt $step -or $entries % $step -ne 0) {
-            throw 'Invalid EFI signature list.'
-        }
-        $end = $offset + $size
-        for ($i = $offset + 28 + $header; $i -lt $end; $i += $step) {
-            "$type/$([Convert]::ToBase64String($Bytes, ($i + 16), ($step - 16)))"
-        }
-        $offset = $end
-    }
-}
-
-function Get-CertificateEntry($Certificate) {
-    # EFI_CERT_X509_GUID
-    "a5c059a1-94e4-4aa7-87b5-ab155c2bf072/$([Convert]::ToBase64String($Certificate.RawData))"
-}
+. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'Common.ps1')
 
 $cert = Read-PublicCertificate $CertificatePath
 $entry = Get-CertificateEntry $cert
+if ($PSCmdlet.ParameterSetName -eq 'Check' -and !(Get-Command Get-SecureBootUEFI -ErrorAction SilentlyContinue)) {
+    Initialize-FirmwareAccess
+    $bytes = [UefiSeven.Firmware]::Read('db')
+    if (!$bytes) { return $false }
+    return (@(Read-Signatures $bytes) -ccontains $entry)
+}
+if (!(Get-Command Get-SecureBootUEFI -ErrorAction SilentlyContinue)) {
+    throw 'Direct db updates need the Windows SecureBoot module. Use firmware setup or shim on Windows 7.'
+}
 $mode = (Get-SecureBootUEFI -Name SetupMode).Bytes
-if ($mode.Length -ne 1 -or $mode[0] -notin 0, 1) { throw 'Invalid UEFI SetupMode.' }
+if ($mode.Length -ne 1 -or @(0, 1) -notcontains $mode[0]) { throw 'Invalid UEFI SetupMode.' }
 try {
     $db = (Get-SecureBootUEFI -Name db).Bytes
 } catch {
@@ -68,7 +49,7 @@ if ($KekThumbprint) {
     }
 }
 
-$fingerprint = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($cert.RawData)).Replace('-', '')
+$fingerprint = Get-CertificateFingerprint $cert
 if (!$PSCmdlet.ShouldProcess('UEFI db', "Append $($cert.Subject) (SHA256 $fingerprint)")) { return }
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())

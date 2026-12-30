@@ -96,6 +96,8 @@ try {
     Expect-Failure 'already has' { & $sign -ImagePath $signed -OutputPath "$temp\again.efi" }
     if ((Get-FileHash -LiteralPath $ImagePath).Hash -ne $hash) { throw 'Input changed' }
 
+    & "$PSScriptRoot\test_mok.ps1" $tools $public $cer $temp
+
     $kekFile = Join-Path $temp 'Test KEK.cer'
     & $new -CertificatePath $kekFile
     $state.Thumbprint = (Read-PublicCertificate $kekFile).Thumbprint

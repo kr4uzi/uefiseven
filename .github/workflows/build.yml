@@ -102,10 +102,13 @@ jobs:
       - name: Boot Ubuntu shim with a disposable MOK and reject an unsigned child
         run: |
           mkdir shim-test
-          (cd shim-test && apt-get download shim-signed:amd64 && dpkg-deb -x shim-signed*.deb .)
+          curl --retry 3 -fsSL -o shim-test/shim.deb \
+            https://archive.ubuntu.com/ubuntu/pool/main/s/shim-signed/shim-signed_1.59+15.8-0ubuntu2_amd64.deb
+          echo 'f8ed71ce2d91a304b6d5eb84997f846f331b554578bc02dbfe78e13ad8ac81a9  shim-test/shim.deb' | sha256sum -c -
+          dpkg-deb -x shim-test/shim.deb shim-test
           shim=shim-test/usr/lib/shim
-          sha256sum "$shim/shimx64.efi.signed.latest" "$shim/mmx64.efi"
-          sbverify --list "$shim/shimx64.efi.signed.latest"
+          sha256sum "$shim/shimx64.efi.dualsigned" "$shim/mmx64.efi"
+          sbverify --list "$shim/shimx64.efi.dualsigned"
           sbverify --list "$shim/mmx64.efi"
           bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
             test-images/UefiSeven.cer test-images/UefiSeven.efi "$shim"

@@ -14,7 +14,7 @@ if [[ $# == 5 ]]; then
     dir=::/EFI/UefiSeven
     child='bootmgfw[.]efi'
     mmd -i "$disk" ::/EFI "$dir" ::/EFI/Microsoft ::/EFI/Microsoft/Boot
-    mcopy -i "$disk" "$5/shimx64.efi.signed.latest" "$dir/shimx64.efi"
+    mcopy -i "$disk" "$5/shimx64.efi.dualsigned" "$dir/shimx64.efi"
     mcopy -i "$disk" "$5/mmx64.efi" "$dir/mmx64.efi"
     mcopy -i "$disk" "$image" "$dir/grubx64.efi"
 else
