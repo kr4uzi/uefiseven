@@ -20,6 +20,7 @@
 #include "Int10hHandler.h"
 #include "Version.h"
 #include <Guid/GlobalVariable.h>
+#include <IndustryStandard/Acpi.h>
 #include <IndustryStandard/Pci22.h>
 #include <Protocol/PciIo.h>
 
@@ -37,6 +38,7 @@ EFI_LOADED_IMAGE_PROTOCOL   *mUefiSevenImageInfo  = NULL;
 BOOLEAN                     mVerboseMode          = FALSE;
 BOOLEAN                     mSkipErrors           = FALSE;
 BOOLEAN                     mForceFakeVesa        = FALSE;
+BOOLEAN                     mLegacyVga            = FALSE;
 BOOLEAN                     mLogToFile            = FALSE;
 CHAR16                      *mEfiFilePath         = NULL;
 EFI_FILE_HANDLE             mVolumeRoot           = NULL;
@@ -55,8 +57,15 @@ FillVbeMode (
   );
 
 
-// The one private byte immediately before the EDID block is zero by default.
-#define QEMU_VGA_FLAG  (sizeof (INT10H_HANDLER) - EDID_BLOCK_SIZE - 1)
+// Shared with Int10hHandler.asm. The private byte precedes the EDID block.
+#define VGA_BACKEND  (sizeof (INT10H_HANDLER) - EDID_BLOCK_SIZE - 1)
+#define VGA_OFF      0
+#define VGA_DISPI    1
+#define VGA_STANDARD 2
+#define VGA_CL5446   3
+
+// Bytes from the GOP base to the end of the matching PCI aperture.
+STATIC UINT64  mLegacyVgaBytes;
 
 // Re-enabling QEMU DISPI rounds width down to eight pixels and resets
 // virtual width to visible width. Only switch layouts we can restore.
@@ -72,13 +81,55 @@ QemuVgaLayout (
 }
 
 
-/** Only QEMU standard VGA can use this mode switch. The MMIO-only Bochs
-    adapter shares its PCI ID. Legacy VGA ports are global, so require a
-    single decoding VGA function and match its framebuffer to the GOP. **/
+/** Check the existing route without enabling any PCI resources. Firmware
+    reports host addresses here, including for 64-bit BARs. GOP can start
+    inside the framebuffer aperture, not necessarily at BAR 0. **/
 STATIC
 BOOLEAN
-IsQemuVga (
-  VOID
+HasLegacyVgaRoute (
+  IN EFI_PCI_IO_PROTOCOL  *Pci
+  )
+{
+  UINT64                             Attributes;
+  UINT8                              Bar;
+  EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR  *Range;
+  UINT64                             Offset;
+
+  if (EFI_ERROR (Pci->Attributes (Pci, EfiPciIoAttributeOperationGet, 0, &Attributes)) ||
+      ((Attributes & EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY) == 0) ||
+      ((Attributes & (EFI_PCI_IO_ATTRIBUTE_VGA_IO | EFI_PCI_IO_ATTRIBUTE_VGA_IO_16)) == 0)) {
+    return FALSE;
+  }
+
+  for (Bar = 0; Bar < PCI_MAX_BAR; Bar++) {
+    if (EFI_ERROR (Pci->GetBarAttributes (Pci, Bar, NULL, (VOID **)&Range))) {
+      continue;
+    }
+    if (Range == NULL) {
+      return FALSE;
+    }
+    if ((Range->Desc == ACPI_ADDRESS_SPACE_DESCRIPTOR) &&
+        (Range->Len == sizeof (*Range) - 3) && (Range->ResType == ACPI_ADDRESS_SPACE_TYPE_MEM) &&
+        (Range->AddrRangeMin <= mDisplayInfo.FrameBufferBase)) {
+      Offset = mDisplayInfo.FrameBufferBase - Range->AddrRangeMin;
+      if ((Offset < Range->AddrLen) && (mDisplayInfo.FrameBufferSize <= Range->AddrLen - Offset)) {
+        mLegacyVgaBytes = Range->AddrLen - Offset;
+        FreePool (Range);
+        return TRUE;
+      }
+    }
+    FreePool (Range);
+  }
+  return FALSE;
+}
+
+
+/** Legacy ports are global. Require exactly one I/O decoder even if the
+    second adapter is a legacy VGA device or uses a different framebuffer. **/
+STATIC
+UINT8
+SelectVgaBackend (
+  IN BOOLEAN  Writable
   )
 {
   EFI_HANDLE           *Handles;
@@ -86,35 +137,45 @@ IsQemuVga (
   PCI_TYPE00           Device;
   UINTN                Count;
   UINTN                Index;
-  UINTN                Decoders;
-  BOOLEAN              Match;
+  UINT8                Backend;
 
-  if (!QemuVgaLayout () ||
-      EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiPciIoProtocolGuid, NULL, &Count, &Handles))) {
-    return FALSE;
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiPciIoProtocolGuid, NULL, &Count, &Handles))) {
+    return VGA_OFF;
   }
-  Decoders = 0;
-  Match = FALSE;
+  Backend = VGA_OFF;
   for (Index = 0; Index < Count; Index++) {
     if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiPciIoProtocolGuid, (VOID **)&Pci)) ||
         EFI_ERROR (Pci->Pci.Read (Pci, EfiPciIoWidthUint32, 0, sizeof (Device) / sizeof (UINT32), &Device))) {
-      Match = FALSE;
+      Backend = VGA_OFF;
       break;
     }
     if ((!IS_CLASS2 (&Device, PCI_CLASS_DISPLAY, PCI_CLASS_DISPLAY_VGA) && !IS_PCI_OLD_VGA (&Device)) ||
         ((Device.Hdr.Command & EFI_PCI_COMMAND_IO_SPACE) == 0)) {
       continue;
     }
-    Decoders++;
-    Match = IS_PCI_VGA (&Device) && ((Device.Hdr.HeaderType & HEADER_LAYOUT_CODE) == HEADER_TYPE_DEVICE) &&
-            (Device.Hdr.VendorId == 0x1234) && (Device.Hdr.DeviceId == 0x1111) &&
-            (Device.Device.SubsystemVendorID == 0x1AF4) && (Device.Device.SubsystemID == 0x1100) &&
-            ((Device.Hdr.Command & EFI_PCI_COMMAND_MEMORY_SPACE) != 0) &&
-            ((Device.Device.Bar[0] & 7) == 0) &&
-            ((Device.Device.Bar[0] & 0xFFFFFFF0) == mDisplayInfo.FrameBufferBase);
+    if ((Backend != VGA_OFF) || !IS_PCI_VGA (&Device) ||
+        ((Device.Hdr.HeaderType & HEADER_LAYOUT_CODE) != HEADER_TYPE_DEVICE) ||
+        ((Device.Hdr.Command & EFI_PCI_COMMAND_MEMORY_SPACE) == 0)) {
+      Backend = VGA_OFF;
+      break;
+    }
+
+    if ((Device.Hdr.VendorId == 0x1234) && (Device.Hdr.DeviceId == 0x1111)) {
+      if ((Device.Device.SubsystemVendorID == 0x1AF4) && (Device.Device.SubsystemID == 0x1100) &&
+          ((Device.Device.Bar[0] & 7) == 0) && QemuVgaLayout () &&
+          ((Device.Device.Bar[0] & 0xFFFFFFF0) == mDisplayInfo.FrameBufferBase)) {
+        Backend = VGA_DISPI;
+      }
+    } else if (mLegacyVga && Writable && HasLegacyVgaRoute (Pci)) {
+      Backend = ((Device.Hdr.VendorId == 0x1013) && (Device.Hdr.DeviceId == 0x00B8)) ?
+                VGA_CL5446 : VGA_STANDARD;
+    }
+    if (Backend == VGA_OFF) {
+      break;
+    }
   }
   FreePool (Handles);
-  return Match && (Decoders == 1);
+  return Backend;
 }
 
 
@@ -157,7 +218,7 @@ BuildVbeImage (
   // The assembly reserves these two blocks with NOPs, not zeroes.
   Segment = (UINT32)Target << 12;
   CopyMem (Image, INT10H_HANDLER, sizeof (INT10H_HANDLER));
-  Image[QEMU_VGA_FLAG] = IsQemuVga ();
+  Image[VGA_BACKEND] = SelectVgaBackend (Target < 0xA0000);
   CopyVbeEdid (Image + sizeof (INT10H_HANDLER) - EDID_BLOCK_SIZE);
   VbeInfoFull = (VBE_INFO *)Image;
   ZeroMem (VbeInfoFull, sizeof (*VbeInfoFull));
@@ -246,16 +307,26 @@ RefreshVbeMode (
   )
 {
   VBE_INFO  *Info;
+  UINT8     *Backend;
+  BOOLEAN   Linear;
 
   Info = (VBE_INFO *)Context;
-  if (!ReadGopMode (mDisplayInfo.GOP) || !CanDescribeVbeMode ()) {
-    ((UINT8 *)Context)[QEMU_VGA_FLAG] = FALSE;
+  Backend = (UINT8 *)Context + VGA_BACKEND;
+  Linear = ReadGopMode (mDisplayInfo.GOP) && CanDescribeVbeMode ();
+  // A loader may select a pixel mask mode we cannot advertise via VBE.
+  // Planar VGA needs only the verified adapter. DISPI also needs a
+  // restorable linear mode.
+  if ((((VBE_MODE_INFO *)(Info + 1))->LfbAddress != mDisplayInfo.FrameBufferBase) ||
+      ((*Backend == VGA_DISPI) && (!Linear || !QemuVgaLayout ())) ||
+      ((*Backend >= VGA_STANDARD) &&
+       ((mDisplayInfo.PixelFormat >= PixelBltOnly) || (mDisplayInfo.FrameBufferSize == 0) ||
+        (mDisplayInfo.FrameBufferSize > mLegacyVgaBytes)))) {
+    *Backend = VGA_OFF;
+  }
+  if (!Linear) {
     // Withdraw the mode rather than publish a stale physical address.
     ZeroMem (Info, sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO));
     return;
-  }
-  if (!QemuVgaLayout () || (((VBE_MODE_INFO *)(Info + 1))->LfbAddress != mDisplayInfo.FrameBufferBase)) {
-    ((UINT8 *)Context)[QEMU_VGA_FLAG] = FALSE;
   }
   FillVbeMode (Info);
 }
@@ -672,6 +743,9 @@ ReadConfig (
   Status          = GetDecimalUintnFromDataFile (Context, "config", "force_fakevesa", &Num);
   mForceFakeVesa  = (!EFI_ERROR (Status) && (Num == 1));
 
+  Status          = GetDecimalUintnFromDataFile (Context, "config", "legacy_vga", &Num);
+  mLegacyVga      = (!EFI_ERROR (Status) && (Num == 1));
+
   //
   // Check if we should run in verbose mode
   //
@@ -888,6 +962,10 @@ UefiMain (
     PrintError (L"Cannot build VBE image (%r), leaving vector unchanged\n", Status);
     goto Exit;
   }
+  PrintDebug (L"Mode 12h candidate: %s\n",
+    (Image[VGA_BACKEND] == VGA_DISPI) ? L"QEMU DISPI" :
+    (Image[VGA_BACKEND] == VGA_CL5446) ? L"Cirrus CL-GD5446" :
+    (Image[VGA_BACKEND] == VGA_STANDARD) ? L"standard VGA" : L"disabled");
   if (!ReservedPage && EFI_ERROR (EnsureMemoryLock (Target, (UINT32)VGA_ROM_SIZE, UNLOCK))) {
     PrintError (L"No low memory page or writable video ROM available\n");
     goto Exit;

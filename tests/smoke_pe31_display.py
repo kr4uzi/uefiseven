@@ -117,7 +117,7 @@ def check_crash_screen(vm, ppm):
     raise RuntimeError(f"Expected visible STOP 0x000000E2, last OCR was {text!r}")
 
 
-def exercise(vm, work, no_vga, crash_screen=False):
+def exercise(vm, work, no_vga, crash_screen=False, cirrus=False):
     if "QMP" not in json.loads(vm.stdout.readline()):
         raise RuntimeError("Missing QMP greeting")
     qmp(vm, "qmp_capabilities")
@@ -152,9 +152,18 @@ def exercise(vm, work, no_vga, crash_screen=False):
     with ppm.open("rb") as stream:
         stream.readline()
         size = tuple(map(int, stream.readline().split()))
-    if size != (width, height) or pitch < width * 4:
+    if (crash_screen or cirrus) and (pitch, width, height) == (0, 0, 0):
+        # With a 24-bit loader mode the 32-bit VBE tables must be fully
+        # withdrawn. Cirrus can still reach the desktop via planar VGA.
+        if any(read_words(segment << 4, 256)):
+            raise RuntimeError("Partially withdrawn VBE tables")
+        if not crash_screen and size != (640, 480):
+            raise RuntimeError(f"Expected a 640x480 VGA desktop, got {size}")
+        print(f"wpeinit succeeded, INT 10h at {address}, no linear VBE mode, screen {size}", flush=True)
+    elif size != (width, height) or pitch < width * 4:
         raise RuntimeError(f"VBE {width}x{height}, pitch {pitch}, screen {size}")
-    print(f"wpeinit succeeded, INT 10h at {address}, {width}x{height}, pitch {pitch}", flush=True)
+    else:
+        print(f"wpeinit succeeded, INT 10h at {address}, {width}x{height}, pitch {pitch}", flush=True)
 
     # Crash rendering is independent of the desktop. Even a guest with a
     # stuck boot logo may have an initialized keyboard and working BOOTVID.
@@ -199,7 +208,14 @@ def run(args, work):
         raise ValueError("Use a fresh disk without an old UefiSeven.log")
     if args.crash_screen:
         enable_crash_test(work)
-    video = ["-vga", "none", "-device", "bochs-display,id=bochs,romfile="] if args.no_vga else ["-vga", "std"]
+    if args.cirrus:
+        # The opt-in belongs only to the test VM. Keep the input disk intact.
+        ini = work / "UefiSeven.ini"
+        ini.write_bytes(b"[config]\r\nskiperrors=1\r\nlogfile=1\r\nlegacy_vga=1\r\n")
+        subprocess.run(["mcopy", "-o", "-i", f"{disk}@@1M", ini, "::/EFI/Boot/UefiSeven.ini"], check=True)
+    video = ["-vga", "cirrus" if args.cirrus else "std"]
+    if args.no_vga:
+        video = ["-vga", "none", "-device", "bochs-display,id=bochs,romfile="]
     cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg,smm=on", "-cpu", "Nehalem",
            "-m", "1536", "-smp", "2", "-no-reboot", "-nic", "none", *video,
            "-display", "none", "-qmp", "stdio", "-serial", "file:serial", "-serial", "file:com2",
@@ -209,7 +225,7 @@ def run(args, work):
         cmd += ["-global", "driver=cfi.pflash01,property=secure,value=on"]
     with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
         try:
-            address = exercise(vm, work, args.no_vga, args.crash_screen)
+            address = exercise(vm, work, args.no_vga, args.crash_screen, args.cirrus)
         finally:
             if vm.poll() is None:
                 try:
@@ -225,6 +241,8 @@ def run(args, work):
                 "Pre-boot Int10h sanity check success", "Launch: Found the Windows boot manager GUID"]
     if args.secure_boot:
         expected.append("SecureBoot=1")
+    if args.cirrus:
+        expected.append("Mode 12h candidate: Cirrus CL-GD5446")
     for line in expected:
         if line.lower() not in data.lower():
             raise RuntimeError(f"Missing {line!r} from UefiSeven.log\n{data[-800:]}")
@@ -240,7 +258,9 @@ if __name__ == "__main__":
     parser.add_argument("--secure-boot", action="store_true", help="require SecureBoot=1 and pre-enrolled --vars")
     parser.add_argument("--code", type=Path, help="read-only firmware")
     parser.add_argument("--vars", type=Path, default=ovmf / "OVMF_VARS_4M.fd", help="OVMF variable store to copy")
-    parser.add_argument("--no-vga", action="store_true", help="use a non-VGA Bochs display without an option ROM")
+    video = parser.add_mutually_exclusive_group()
+    video.add_argument("--no-vga", action="store_true", help="use a non-VGA Bochs display without an option ROM")
+    video.add_argument("--cirrus", action="store_true", help="opt in to legacy VGA on the emulated CL-GD5446")
     parser.add_argument("--crash-screen", action="store_true",
                         help="test a guest stop after wpeinit and verify visible 0xE2 (python3-hivex, wimtools)")
     args = parser.parse_args()

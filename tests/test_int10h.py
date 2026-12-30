@@ -16,6 +16,7 @@ ROM = 0xc0000
 RETURN = 0x51234
 STACK = 0x8000
 EDID_SIZE = 128
+DISPI, STANDARD, CL5446, PLANAR = 1, 2, 3, 0x80
 
 
 def edid_block():
@@ -69,7 +70,7 @@ class Int10h(unittest.TestCase):
 
     def invoke(self, ax, bx=0x1234, cx=0x4567, *, expected, mode=None, copy=b'', debug=False,
                dx=0xabcd, es=0x3000, di=0x200, edid=None, base=ROM, valid=True,
-               qemu=False, linear=True):
+               backend=0, linear=True, after=None):
         cpu = Uc(UC_ARCH_X86, UC_MODE_16)
         cpu.mem_map(0, 1 << 20)
         image = assemble('-DDEBUG') if debug else self.image
@@ -78,12 +79,17 @@ class Int10h(unittest.TestCase):
         if edid is not None:
             cpu.mem_write(base + len(image) - EDID_SIZE, edid)
         # The PCI check in the EFI producer sets only this private byte.
-        if qemu:
-            cpu.mem_write(base + len(image) - EDID_SIZE - 1, b'\x01')
+        selector = base + len(image) - EDID_SIZE - 1
+        if backend:
+            cpu.mem_write(selector, bytes([backend]))
         writes = []
 
         def read_port(cpu, port, size, data):
-            self.assertIn((port, size), ((0x3da, 1), (0x1cf, 2)))
+            if port == 0x1cf:
+                self.assertEqual((backend, size), (DISPI, 2))
+            else:
+                self.assertEqual((port, size), (0x3da, 1))
+                self.assertIn(backend & ~PLANAR, (DISPI, STANDARD, CL5446))
             return 0x41 if linear and port == 0x1cf else 0
 
         def write_port(cpu, port, size, value, data):
@@ -112,13 +118,14 @@ class Int10h(unittest.TestCase):
         expected_bytes = b'?' * (buffer - start) + copy + b'?' * (end - buffer - len(copy))
         self.assertEqual(cpu.mem_read(start, end - start), expected_bytes)
 
-        if not qemu:
+        self.assertEqual(cpu.mem_read(selector, 1)[0], backend if after is None else after)
+        if not backend:
             self.assertEqual(writes, [])
         return writes
 
     def test_qemu_crash_mode(self):
         for base in (ROM, 0x9d000):
-            ports = self.invoke(0x12, base=base, expected=0x20, qemu=True)
+            ports = self.invoke(0x12, base=base, expected=0x20, backend=DISPI)
             self.assertEqual(ports[:2], [(0x1ce, 2, 4), (0x1cf, 2, 0)])
             self.assertIn((0x3c4, 2, 0x0604), ports)   # planar, no chain 4
             self.assertIn((0x3d4, 2, 0x4f01), ports)   # 80 columns
@@ -126,14 +133,41 @@ class Int10h(unittest.TestCase):
             self.assertIn((0x3d4, 2, 0x2813), ports)   # 80 bytes per plane per line
             self.assertIn((0x3ce, 2, 0x0506), ports)   # A0000 aperture
             self.assertEqual(ports[-1], (0x3c0, 1, 0x20))
-            self.invoke(0x4f03, expected=0x4f, qemu=True, base=base, mode=0x12, linear=False)
+            self.invoke(0x4f03, expected=0x4f, backend=DISPI, base=base, mode=0x12, linear=False)
             for active in (False, True):
                 writes = self.invoke(0x4f02, bx=0x40f1, expected=0x4f, base=base,
-                                     qemu=True, linear=active)
+                                     backend=DISPI, linear=active)
                 # An already active linear framebuffer must not be cleared.
                 self.assertEqual(writes, [(0x1ce, 2, 4)] + ([] if active else [(0x1cf, 2, 0x41)]))
-            self.invoke(0x4f03, expected=0x4f, qemu=True, base=base, mode=0x40f1)
-            self.assertEqual(self.invoke(3, expected=0x30, qemu=True, base=base), [])
+            self.invoke(0x4f03, expected=0x4f, backend=DISPI, base=base, mode=0x40f1)
+            self.assertEqual(self.invoke(3, expected=0x30, backend=DISPI, base=base), [])
+
+    def test_legacy_vga_ports(self):
+        # Compare every VGA write against the sequence verified by the Windows test.
+        common = self.invoke(0x12, base=0x9d000, expected=0x20, backend=DISPI)[2:]
+        self.assertEqual({port for port, _, _ in common}, {0x3c2, 0x3c4, 0x3d4, 0x3ce, 0x3c0})
+        self.assertEqual([value & 255 for port, _, value in common if port == 0x3c4], list(range(5)))
+        cirrus = [(0x3c4, 2, 0x1206), (0x3c4, 2, 0x0007), (0x3d4, 2, 0x001b), (0x3d4, 2, 0x001d)]
+        for backend, prefix in ((STANDARD, []), (CL5446, cirrus)):
+            with self.subTest(backend=backend):
+                def call(ax, **args):
+                    return self.invoke(ax, base=0x9d000, backend=backend, **args)
+                self.assertEqual(call(3, expected=0x30), [])
+                self.assertEqual(call(0x4f03, expected=0x4f, mode=0x40f1), [])
+                self.assertEqual(call(0x4f02, bx=0x40f1, expected=0x4f), [])
+                self.assertEqual(call(0x12, expected=0x20, after=backend | PLANAR), prefix + common)
+                self.assertEqual(self.invoke(0x12, base=0x9d000, backend=backend | PLANAR, expected=0x20),
+                                 prefix + common)
+        self.assertEqual(self.invoke(0x12, expected=0x20, base=0x9d000, backend=0xff), [])
+
+    def test_terminal_vga_mode(self):
+        # No generic mechanism exists to restore the previous linear framebuffer.
+        def call(ax, **args):
+            return self.invoke(ax, base=0x9d000, backend=STANDARD | PLANAR, **args)
+        self.assertEqual(call(0x4f03, expected=0x4f, mode=0x12), [])
+        self.assertEqual(call(0x4f02, bx=0x40f1, expected=0x014f), [])
+        self.assertEqual(call(0x12, expected=0x20),
+                         self.invoke(0x12, expected=0x20, base=0x9d000, backend=STANDARD, after=STANDARD | PLANAR))
 
     def test_unsupported(self):
         for ax in (0x4f01, 0x4f02, 0x4f10, 0x4f15, 0x4fff):
@@ -154,6 +188,10 @@ class Int10h(unittest.TestCase):
     def test_withdrawn_mode(self):
         for ax in (0x4f00, 0x4f01, 0x4f02, 0x4f03, 0x4f15):
             self.invoke(ax, bx=0x40f1, cx=0xf1, valid=False, expected=0x014f)
+        # Losing the linear mode does not remove the verified legacy path.
+        self.assertEqual(self.invoke(0x12, expected=0x20, base=0x9d000, backend=STANDARD, after=STANDARD | PLANAR,
+                                     valid=False),
+                         self.invoke(0x12, expected=0x20, base=0x9d000, backend=STANDARD, after=STANDARD | PLANAR))
 
     def test_relocated_handler(self):
         self.invoke(0x4f00, base=0x9d000, expected=0x004f, copy=b'I' * 256)

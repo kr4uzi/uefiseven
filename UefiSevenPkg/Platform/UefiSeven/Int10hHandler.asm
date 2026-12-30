@@ -1,7 +1,7 @@
 ;------------------------------------------------------------------------------
 ; @file
 ; Provide the firmware's linear mode to the Windows 7 VGA driver.
-; QEMU standard VGA also supports the planar mode used for stop screens.
+; Selected VGA adapters can also switch to planar mode for stop screens.
 ;
 ; Adapted from VbeShim.asm from the Qemu project.
 ;
@@ -34,6 +34,12 @@
 
 BITS 16
 ORG 0
+
+; Private byte shared with SelectVgaBackend. Zero leaves the ports alone.
+%define VGA_DISPI     1
+%define VGA_STANDARD  2
+%define VGA_CL5446    3
+%define VGA_PLANAR    0x80   ; terminal switch on adapters without VBE restore
 
 
 VbeInfo:
@@ -166,7 +172,10 @@ SetMode:
   ; Only the mode already configured by the EFI application is available.
   cmp        bx, 0x40f1
   jne        Unsupported
-  cmp        byte [cs:QemuVga], 1
+  ; Only DISPI can restore the linear mode from a planar stop screen.
+  test       byte [cs:VgaBackend], VGA_PLANAR
+  jnz        Unsupported
+  cmp        byte [cs:VgaBackend], VGA_DISPI
   jne        Success
   call       QemuLinearMode
   jnz        Success
@@ -189,10 +198,13 @@ GetMode:
   DebugLog   StrEnterGetMode
 
   mov        bx, 0x40f1
-  cmp        byte [cs:QemuVga], 1
+  test       byte [cs:VgaBackend], VGA_PLANAR
+  jnz        .planar
+  cmp        byte [cs:VgaBackend], VGA_DISPI
   jne        Success
   call       QemuLinearMode
   jnz        Success
+.planar:
   mov        bx, 0x12
   jmp        Success
 
@@ -296,7 +308,7 @@ SetModeLegacy:
   ; Outputs:
   ;   AL    = video mode flag (20h for mode > 7, 30h for 0-5,7 and 3Fh for 6)
   ; Notes:
-  ;   Only the verified QEMU VGA adapter can change hardware modes.
+  ;   Only a selected adapter can change hardware modes.
   DebugLog   StrEnterSetModeLegacy
 
   cmp        al, 0x03     ; 80x25 chars @ 720x400x16
@@ -310,23 +322,60 @@ SetKnownModeLegacy1:
   jmp        SetModeLegacyDone
 SetKnownModeLegacy2:
   mov        al, 0x20
-  cmp        byte [cs:QemuVga], 1
-  jne        SetModeLegacyDone
-
-  ; BOOTVID draws at A000:0000 in four planes, 80 bytes per scanline.
-  ; Release DISPI first or QEMU forces chained, packed pixels.
+  cmp        byte [cs:VgaBackend], 0
+  je         SetModeLegacyDone
   pusha
   push       ds
   push       cs
   pop        ds
   cld
+  mov        al, [VgaBackend]
+  cmp        al, VGA_DISPI
+  je         .dispi
+  and        al, ~VGA_PLANAR
+  cmp        al, VGA_CL5446
+  je         .cirrus
+  cmp        al, VGA_STANDARD
+  je         .terminal
+  jmp        .done
+
+.dispi:
+  ; QEMU forces chained, packed pixels until DISPI is disabled.
   mov        dx, 0x1ce
   mov        ax, 4
   out        dx, ax
   inc        dx
   xor        ax, ax
   out        dx, ax
+  jmp        .program
 
+.cirrus:
+  ; CL-GD5446 extended sequencer register 7 selects packed SVGA.
+  mov        dx, 0x3c4
+  mov        ax, 0x1206    ; unlock extended sequencer registers
+  out        dx, ax
+  mov        ax, 0x0007
+  out        dx, ax
+  ; A wide GOP mode leaves an extra pitch bit in CR1B. Clear the
+  ; extended scanline and display start bits for the VGA planes.
+  mov        dx, 0x3d4
+  mov        ax, 0x001b
+  out        dx, ax
+  mov        al, 0x1d
+  out        dx, ax
+.terminal:
+  ; Only enabled in writable reserved RAM. Never store into video ROM.
+  or         byte [VgaBackend], VGA_PLANAR
+.program:
+  call       ProgramMode12
+.done:
+  pop        ds
+  popa
+  jmp        SetModeLegacyDone
+
+; BOOTVID draws at A000:0000 in four planes, 80 bytes per scanline.
+; No adapter-specific ports or extended registers in this routine.
+ProgramMode12:
   ; Standard 640x480 timings and planar memory layout.
   mov        dx, 0x3c2
   mov        al, 0xe3
@@ -358,9 +407,7 @@ SetKnownModeLegacy2:
   loop       .ac
   mov        al, 0x20
   out        dx, al
-  pop        ds
-  popa
-  jmp        SetModeLegacyDone
+  ret
 
 .indexed:
   xor        bx, bx
@@ -498,9 +545,9 @@ StrInterruptHandlerEntry:
   db 'InterruptHandlerEntry', 0x0a, 0
 %endif
 
-; The EFI producer fills the private adapter flag and EDID at the end
+; The EFI producer fills the private VGA selector and EDID at the end
 ; of both release and debug images. Neither belongs to a public VBE table.
-QemuVga:
+VgaBackend:
 db 0
 EdidBlock:
 times 128 db 0

@@ -25,12 +25,11 @@ Windows loader can change resolution independently of the UEFI console.
 If low memory is exhausted, the legacy video ROM location is a fallback
 with a fixed mode table. That fallback cannot track later mode changes.
 
-On QEMU standard VGA, Windows 7 requests legacy mode 12h for the stop
-screen. The handler switches from the linear framebuffer to planar
-640×480, 16-color VGA on that request. Normal startup keeps the GOP
-resolution. This switch requires a single enabled VGA adapter matching
-QEMU's PCI and subsystem IDs, with a matching framebuffer and a supported
-pixel layout. It cannot supply VGA registers on a GOP-only display.
+Windows 7 requests legacy mode 12h for the stop screen. On supported
+adapters the handler programs 640×480, 16-color planar VGA on that
+request. Normal startup keeps the GOP resolution. QEMU standard VGA is
+recognized automatically. See [settings](#settings-and-diagnostics) for
+experimental support on other VGA adapters.
 
 Int10h handler comes with a macro, when enabled before compiling, that will enable serial console output which can be used to debug the handler itself.
 
@@ -72,6 +71,29 @@ on-screen diagnostics if the medium is read-only.
 A missing-loader message identifies the path the firmware tried to load.
 Check the backup name in the matching row above. A successful video
 handler check only confirms that UefiSeven reached that stage.
+
+### Experimental VGA stop screens
+
+Set `legacy_vga=1` in the existing `[config]` section to try mode 12h
+on a physical VGA adapter. Leave `force_fakevesa=0` to preserve any
+existing firmware handler. To revert, set `legacy_vga=0` or remove the
+key. Neither setting changes automatic detection of QEMU standard VGA.
+
+Check `Mode 12h candidate` in the log. The opt-in requires one enabled
+PCI VGA decoder, firmware-reported VGA I/O and memory routing, a PCI
+memory range covering the GOP framebuffer, and a handler in reserved
+RAM. If the loader moves the framebuffer or it outgrows that range,
+UefiSeven disables the switch at handoff.
+
+The standard path writes only legacy VGA registers. It relies on the GPU
+already routing VGA output to the monitor. The Cirrus CL-GD5446 also
+needs its extended graphics mode disabled. Only QEMU standard VGA uses
+the Bochs DISPI ports. On the experimental paths, switching to mode 12h
+is a one-way operation intended for a stop screen. Windows can also
+request it during startup, which may leave the display unusable until
+reboot. Try the setting on removable media first.
+Physical GPUs are unverified. Firmware alone cannot supply missing VGA
+hardware or guarantee that the monitor shows the VGA planes.
 
 ## Build instructions
 
@@ -153,6 +175,20 @@ serial marker, it sends the shortcut to the guest and checks for a
 640×480 frame with the manual crash message and `STOP: 0x000000E2`.
 It does not require a working desktop. The same Secure Boot options apply.
 
+To exercise the additional VGA path with a second controller, run
+
+```sh
+/usr/bin/python3 tests/smoke_pe31_display.py pe31.img --cirrus --crash-screen --screenshot cirrus.ppm
+```
+
+`--cirrus` selects the emulated CL-GD5446 and sets `legacy_vga=1` in
+the temporary disk copy. It checks the selected adapter in the EFI log.
+The loader can select a 24-bit mode on this card. In that case the
+handler withdraws its 32-bit VBE mode. The crash test still requires a
+readable stop screen. Omit `--crash-screen` to test Notepad separately.
+With the VBE tables cleared, the Cirrus desktop test requires a 640×480
+VGA frame and the same visible text and dialog as the linear mode test.
+
 **Hardware limit.** This test passes with QEMU standard VGA and CSM off.
 Use `--no-vga` to repeat it with only a Bochs MMIO display. The stock
 WinPE 3.1 VGA driver probes legacy VGA registers before querying VBE.
@@ -169,8 +205,8 @@ GitHub Actions runs these checks on each pull request.
 
 - `python3 tests/test_int10h.py -v` requires NASM and Python Unicorn 2.1.4.
   It emulates the assembled handler at both addresses, including VBE/DDC,
-  invalid requests, a withdrawn mode, interrupt returns, the QEMU mode 12h
-  switch and restoration of the linear framebuffer.
+  invalid requests, a withdrawn mode, interrupt returns, shared mode 12h
+  register writes, adapter-specific ports and linear mode restoration.
 - `bash tests/test_efi.sh ../edk2` checks the production file, loader and display
   code with mock EFI services and sanitizers on x86-64 Linux. It also checks
   page-zero ownership and vector preservation at handoff and on return when
