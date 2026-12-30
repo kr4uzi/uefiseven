@@ -139,8 +139,11 @@ before retiring a shared key.
 
 CI checks Windows signing, the request format, conflict handling, simulated
 BCDEdit operations and the boot path with an already enrolled disposable MOK.
-The Windows 7 runtime, firmware writes, keyboard approval, boot entry creation
-and a real Windows 7 boot still need testing on the intended machine.
+The [optional WinPE 3.1 test](../tests/pe31_mok/README.md) runs the installer
+with Windows PowerShell 2.0, a mounted FAT32 ESP, live BCDEdit writes and
+keyboard approval in OVMF. It verifies automatic startup through shim after
+enrollment and on cold start. Test the full Windows 7 installation and
+recovery path separately on the intended machine.
 
 See [shim's variable format](https://github.com/rhboot/shim/blob/main/MokVars.txt),
 [the MokManager walkthrough](https://documentation.suse.com/en-us/sles/15-SP7/html/SLES-all/cha-uefi.html)

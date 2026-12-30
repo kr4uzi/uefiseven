@@ -1,0 +1,98 @@
+# Relative to Windows. In GAC sections the assembly name comes from the file.
+[Microsoft.NET/Framework64/v2.0.50727/1033]
+alinkui.dll cscompui.dll
+
+[Microsoft.NET/Framework64/v2.0.50727]
+Accessibility.dll CLR.mof CLR.mof.uninstall Culture.dll Microsoft.VisualBasic.dll
+Microsoft.VisualBasic.targets Microsoft.Vsa.dll System.Configuration.Install.dll
+System.Data.OracleClient.dll System.Data.SqlXml.dll System.Data.dll System.Deployment.dll
+System.Design.dll System.DirectoryServices.Protocols.dll System.DirectoryServices.dll
+System.Drawing.Design.dll System.Drawing.dll System.Drawing.tlb System.EnterpriseServices.Thunk.dll
+System.EnterpriseServices.Wrapper.dll System.EnterpriseServices.dll System.EnterpriseServices.tlb
+System.Management.dll System.Messaging.dll System.Runtime.Remoting.dll
+System.Runtime.Serialization.Formatters.Soap.dll System.Security.dll System.ServiceProcess.dll
+System.Transactions.dll System.Web.Mobile.dll System.Web.RegularExpressions.dll System.Web.Services.dll
+System.Web.dll System.Windows.Forms.dll System.Windows.Forms.tlb System.XML.dll System.configuration.dll
+System.dll System.tlb alink.dll big5.nlp bopomofo.nlp csc.exe csc.exe.config csc.rsp cscomp.dll
+cscompmgd.dll cvtres.exe diasymreader.dll fusion.dll ksc.nlp mscordacwks.dll mscordbc.dll mscordbi.dll
+mscoree.tlb mscorie.dll mscorjit.dll mscorld.dll mscorlib.dll mscorlib.tlb mscorpe.dll mscorpjt.dll
+mscorrc.dll mscorsec.dll mscorsn.dll mscorsvc.dll mscorsvw.exe mscortim.dll mscorwks.dll normalization.dll
+normidna.nlp normnfc.nlp normnfd.nlp normnfkc.nlp normnfkd.nlp peverify.dll prc.nlp prcp.nlp sortkey.nlp
+sorttbls.nlp vbc.exe vbc.exe.config vbc.rsp xjis.nlp WMINet_Utils.dll
+
+[Microsoft.NET/Framework64/v2.0.50727/CONFIG]
+machine.config machine.config.comments machine.config.default
+
+[System32/MUI/0409]
+mscorees.dll
+
+[System32/WindowsPowerShell/v1.0]
+Certificate.format.ps1xml CompiledComposition.Microsoft.PowerShell.GPowerShell.dll
+Diagnostics.Format.ps1xml DotNetTypes.format.ps1xml FileSystem.format.ps1xml Help.format.ps1xml
+Microsoft.PowerShell.Commands.Diagnostics.dll Microsoft.PowerShell.Commands.Management.dll
+Microsoft.PowerShell.Commands.Utility.dll Microsoft.PowerShell.ConsoleHost.dll
+Microsoft.PowerShell.GraphicalHost.dll Microsoft.PowerShell.Security.dll Microsoft.WSMan.Management.dll
+Microsoft.WSMan.Runtime.dll PSEvents.dll PowerShellCore.format.ps1xml PowerShellTrace.format.ps1xml
+Registry.format.ps1xml System.Core.dll System.Management.Automation.dll WSMan.Format.ps1xml
+getevent.types.ps1xml powershell.exe pspluginwkr.dll pwrshmsg.dll pwrshsip.dll types.ps1xml
+
+[System32/WindowsPowerShell/v1.0/Examples]
+profile.ps1
+
+[System32/WindowsPowerShell/v1.0/Modules/PSDiagnostics]
+PSDiagnostics.psd1 PSDiagnostics.psm1
+
+[System32/WindowsPowerShell/v1.0/en]
+Microsoft.PowerShell.Commands.Diagnostics.resources.dll
+Microsoft.PowerShell.Commands.Management.Resources.dll Microsoft.PowerShell.Commands.Utility.Resources.dll
+Microsoft.PowerShell.ConsoleHost.Resources.dll Microsoft.PowerShell.GraphicalHost.Resources.dll
+Microsoft.PowerShell.Security.Resources.dll System.Management.Automation.Resources.dll
+
+[System32/WindowsPowerShell/v1.0/en-US]
+powershell.exe.mui
+
+[System32]
+mscoree.dll mscorier.dll mscories.dll shfolder.dll
+
+[GAC_64/2.0.0.0__b03f5f7f11d50a3a]
+CustomMarshalers.dll ISymWrapper.dll System.EnterpriseServices.Wrapper.dll System.EnterpriseServices.dll
+System.Web.dll
+
+[GAC_64/2.0.0.0__b77a5c561934e089]
+System.Data.dll System.Data.OracleClient.dll System.Transactions.dll big5.nlp bopomofo.nlp ksc.nlp
+mscorlib.dll normidna.nlp normnfc.nlp normnfd.nlp normnfkc.nlp normnfkd.nlp prc.nlp prcp.nlp sortkey.nlp
+sorttbls.nlp xjis.nlp
+
+[GAC_MSIL/2.0.0.0__b03f5f7f11d50a3a]
+Accessibility.dll IEExecRemote.dll IEHost.dll IIEHost.dll System.AddIn.Contract.dll
+System.Configuration.Install.dll System.DirectoryServices.dll System.DirectoryServices.Protocols.dll
+System.Drawing.dll System.Management.dll System.Messaging.dll
+System.Runtime.Serialization.Formatters.Soap.dll System.Security.dll System.ServiceProcess.dll
+System.configuration.dll dfsvc.exe sysglobl.dll System.Web.Services.dll System.Web.RegularExpressions.dll
+
+[GAC_MSIL/8.0.0.0__b03f5f7f11d50a3a]
+Microsoft.JScript.dll Microsoft.VisualBasic.dll Microsoft.VisualBasic.Compatibility.dll
+Microsoft.VisualBasic.Compatibility.Data.dll Microsoft.VisualBasic.Vsa.dll Microsoft.VisualC.Dll
+Microsoft.Vsa.dll Microsoft.Vsa.Vb.CodeDOMProcessor.dll Microsoft_VsaVb.dll cscompmgd.dll
+
+[GAC_MSIL/1.0.0.0__31bf3856ad364e35]
+Microsoft.PowerShell.Commands.Diagnostics.dll Microsoft.PowerShell.Commands.Management.dll
+Microsoft.PowerShell.Commands.Utility.dll Microsoft.PowerShell.ConsoleHost.dll
+Microsoft.PowerShell.GraphicalHost.dll Microsoft.PowerShell.Security.dll Microsoft.WSMan.Management.dll
+Microsoft.WSMan.Runtime.dll System.Management.Automation.dll
+
+[GAC_MSIL/1.0.0.0_en_31bf3856ad364e35]
+Microsoft.PowerShell.Commands.Diagnostics.resources.dll
+Microsoft.PowerShell.Commands.Management.Resources.dll Microsoft.PowerShell.Commands.Utility.Resources.dll
+Microsoft.PowerShell.ConsoleHost.Resources.dll Microsoft.PowerShell.GraphicalHost.Resources.dll
+Microsoft.PowerShell.Security.Resources.dll System.Management.Automation.Resources.dll
+
+[GAC_MSIL/3.5.0.0__b03f5f7f11d50a3a]
+Sentinel.v3.5Client.dll System.Net.dll
+
+[GAC_MSIL/2.0.0.0__b77a5c561934e089]
+System.dll System.Data.SqlXml.dll System.Runtime.Remoting.dll System.Windows.Forms.dll System.XML.dll
+
+[GAC_MSIL/3.5.0.0__b77a5c561934e089]
+System.AddIn.dll System.Core.dll System.Data.DataSetExtensions.dll System.Data.Services.Client.dll
+System.Windows.Presentation.dll System.Xml.Linq.dll

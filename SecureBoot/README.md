@@ -7,7 +7,9 @@ root. Back up the original EFI files, prepare recovery media and save any
 BitLocker recovery key before changing firmware trust.
 
 CI exercises the same scripts on Windows Server 2025 with Windows PowerShell
-5.1. Windows 7 and its older PowerShell runtime still need a hardware or VM test.
+5.1. The [local WinPE 3.1 test](../tests/pe31_mok/README.md) exercises the
+MOK installer under Windows PowerShell 2.0. Signing on a full Windows 7
+installation and startup on target hardware still need separate checks.
 
 ## 1. On the signing PC
 
@@ -171,3 +173,12 @@ Both successful paths require the loader log and a zero exit code from
 on the boot logo. The test never writes host firmware variables or uploads
 the Windows media. Physical MOK approval and visible graphics still need
 separate checks.
+
+### Test the local PowerShell installer and the next boot
+
+The [WinPE 3.1 MOK test](../tests/pe31_mok/README.md) installs WinPE on
+NTFS with a FAT32 EFI System Partition. It runs the PowerShell 2.0 installer,
+approves the new MOK in the VM and checks that OVMF boots through shim on
+restart and cold start. This separate local test needs an English x64 WES7
+SP1 IBW DVD. The winpe31 workflow option continues to test the boot image
+with preconfigured trust.
