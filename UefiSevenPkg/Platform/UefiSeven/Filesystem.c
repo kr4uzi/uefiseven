@@ -132,7 +132,7 @@ GetBootManagerPath (
   OUT VOID    **BootPath
   )
 {
-  STATIC CONST CHAR16  ShimPath[] = L"\\efi\\uefiseven\\grubx64.efi";
+  STATIC CONST CHAR16  ShimPath[] = L"\\efi\\uefiseven\\uefiseven.efi";
   STATIC CONST CHAR16  WindowsPath[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
   UINTN                Index;
   CHAR16               Ch;

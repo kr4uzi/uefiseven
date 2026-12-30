@@ -156,7 +156,9 @@ function Get-ShimFiles([string]$Directory, [string]$ImagePath, $Certificate) {
     return @{
         'shimx64.efi' = $pair['shimx64.efi.signed']
         'mmx64.efi' = $pair['mmx64.efi.signed']
-        'grubx64.efi' = $data
+        'UefiSeven.efi' = $data
+        # Shim reads the first UTF-16LE field beside shimx64.efi.
+        'options.csv' = [Text.Encoding]::Unicode.GetBytes('UefiSeven.efi,')
         'UefiSeven.cer' = $Certificate.RawData
     }
 }

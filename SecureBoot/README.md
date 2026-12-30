@@ -164,7 +164,7 @@ Boot enabled. Set `OVMF_DIR` to use 4 MiB OVMF images outside `/usr/share/OVMF`.
 
 - With only the UefiSeven signer in db, loading the signed KB5073695 boot manager must fail with a security error.
 - With the signer added to OVMF's Microsoft store, UefiSeven must start the sibling Windows boot manager.
-- With the signer in MOK only, shim must start UefiSeven from its dedicated directory and UefiSeven must load `\EFI\Microsoft\Boot\bootmgfw.efi`.
+- With the signer in MOK only, shim must read `options.csv` to start `UefiSeven.efi` in its dedicated directory and UefiSeven must load `\EFI\Microsoft\Boot\bootmgfw.efi`.
 
 Both successful paths require the loader log and a zero exit code from
 `wpeinit` on COM1. This checks Windows startup even if the screen stays

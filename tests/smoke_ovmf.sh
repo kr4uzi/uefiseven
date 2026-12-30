@@ -16,7 +16,9 @@ if [[ $# -ge 5 ]]; then
     mmd -i "$disk" ::/EFI "$dir" ::/EFI/Microsoft ::/EFI/Microsoft/Boot
     mcopy -i "$disk" "$5/shimx64.efi.signed" "$dir/shimx64.efi"
     mcopy -i "$disk" "$5/mmx64.efi.signed" "$dir/mmx64.efi"
-    mcopy -i "$disk" "$image" "$dir/grubx64.efi"
+    mcopy -i "$disk" "$image" "$dir/UefiSeven.efi"
+    printf '%s' 'UefiSeven.efi,' | iconv -f ASCII -t UTF-16LE > "$tmp/options.csv"
+    mcopy -i "$disk" "$tmp/options.csv" "$dir/"
 else
     mmd -i "$disk" ::/EFI "$dir"
     mcopy -i "$disk" "$image" "$dir/BOOTX64.EFI"

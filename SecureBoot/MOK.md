@@ -9,9 +9,10 @@ path and any BitLocker recovery key first.
 1. Firmware authenticates Debian shim in `\EFI\UefiSeven\shimx64.efi`.
 2. Shim starts its matching MokManager (`mmx64.efi`) for an enrollment request.
    You approve the public certificate at the physical console.
-3. On subsequent boots shim checks the signature and SBAT metadata of
-   `grubx64.efi`. That is the filename shim expects for its second stage.
-   Here it contains your signed UefiSeven, so GRUB is unnecessary.
+3. Shim 16.1 reads `options.csv` next to `shimx64.efi`. The installer
+   writes `UefiSeven.efi,` in UTF-16LE, including the trailing comma.
+   Shim checks the signature and SBAT metadata of `UefiSeven.efi` before
+   starting it. No GRUB files are needed.
 4. From this directory UefiSeven calls `LoadImage` on the existing
    `\EFI\Microsoft\Boot\bootmgfw.efi` on the same partition. The normal
    signature and revocation checks still apply. This setup does not pin a
@@ -75,8 +76,9 @@ mountvol.exe S: /S
 mountvol.exe S: /D
 ```
 
-- The script stages the four public files in `\EFI\UefiSeven` and refuses
-  to overwrite different files. It never replaces the Windows boot files.
+- The script stages `shimx64.efi`, `mmx64.efi`, `options.csv`, `UefiSeven.efi`
+  and `UefiSeven.cer` in `\EFI\UefiSeven`. It refuses to overwrite different
+  files and leaves the Windows boot files in place.
 - Choose a unique one-time password of 12 to 64 ASCII letters and digits.
   Use characters you can type with the firmware keyboard layout. Windows
   queues `MokNew` and `MokAuth` and verifies the readback. Other pending

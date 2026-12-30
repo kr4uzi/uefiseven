@@ -63,12 +63,12 @@ $vars.MokListRT = $vars.MokNew
 if (!(Test-MokCertificate $Certificate)) { throw 'MOK not found' }
 
 $folder = Join-Path $Temp 'conflicts\UefiSeven'
-$files = @{ 'UefiSeven.cer' = $Certificate.RawData; 'grubx64.efi' = [byte[]]@(1,2,3) }
+$files = @{ 'UefiSeven.cer' = $Certificate.RawData; 'UefiSeven.efi' = [byte[]]@(1,2,3) }
 Copy-ShimFiles $folder $files
 Copy-ShimFiles $folder $files
-$files['grubx64.efi'] = [byte[]]@(8,9)
+$files['UefiSeven.efi'] = [byte[]]@(8,9)
 Expect-Failure 'Different file' { Copy-ShimFiles $folder $files }
-if ([IO.File]::ReadAllBytes("$folder\grubx64.efi")[0] -ne 1) { throw 'Overwrote existing file' }
+if ([IO.File]::ReadAllBytes("$folder\UefiSeven.efi")[0] -ne 1) { throw 'Overwrote existing file' }
 
 Register-ShimBootEntry 'S'
 if ($sim.Bcd[2] -cne "/set $id device partition=S:" -or

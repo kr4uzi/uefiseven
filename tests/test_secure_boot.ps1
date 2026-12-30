@@ -135,11 +135,17 @@ try {
         if (Test-Path "$temp\EFI\UefiSeven\shimx64.efi") { throw 'WhatIf staged shim' }
         & $request @argsMok
         & $request @argsMok
-        if ((Get-FileHash "$temp\EFI\UefiSeven\grubx64.efi").Hash -cne (Get-FileHash $signed).Hash -or
+        $options = "$temp\EFI\UefiSeven\options.csv"
+        if ((Test-Path "$temp\EFI\UefiSeven\grubx64.efi") -or
+            [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($options)) -cne 'UefiSeven.efi,' -or
+            (Get-FileHash "$temp\EFI\UefiSeven\UefiSeven.efi").Hash -cne (Get-FileHash $signed).Hash -or
             (Get-FileHash "$temp\EFI\UefiSeven\shimx64.efi").Hash -cne (Get-FileHash .\shim\shimx64.efi.signed).Hash -or
             (Get-FileHash "$temp\EFI\UefiSeven\mmx64.efi").Hash -cne (Get-FileHash .\shim\mmx64.efi.signed).Hash -or
             (Get-FileHash "$temp\EFI\UefiSeven\UefiSeven.cer").Hash -cne (Get-FileHash $cer).Hash -or
             [IO.File]::ReadAllBytes($manager)[0] -ne 5) { throw 'Incorrect MOK staging' }
+        [IO.File]::WriteAllBytes($options, [byte[]]@(0))
+        Expect-Failure 'Different file' { & $request @argsMok }
+        if ([IO.File]::ReadAllBytes($options).Length -ne 1) { throw 'Overwrote existing options.csv' }
         [IO.File]::WriteAllBytes("$dir\shim\mmx64.efi.signed", [byte[]]@(0))
         Expect-Failure 'Unexpected SHA256' { & $request @argsMok }
     } finally {

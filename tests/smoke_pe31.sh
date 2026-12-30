@@ -48,7 +48,9 @@ for route in missing-pca db mok; do
         mmd -i "$disk@@1M" "$dir"
         mcopy -i "$disk@@1M" "$shim/shimx64.efi.signed" "$dir/shimx64.efi"
         mcopy -i "$disk@@1M" "$shim/mmx64.efi.signed" "$dir/mmx64.efi"
-        mmove -i "$disk@@1M" ::/EFI/BOOT/BOOTX64.EFI "$dir/grubx64.efi"
+        mmove -i "$disk@@1M" ::/EFI/BOOT/BOOTX64.EFI "$dir/UefiSeven.efi"
+        printf '%s' 'UefiSeven.efi,' | iconv -f ASCII -t UTF-16LE > "$tmp/options.csv"
+        mcopy -i "$disk@@1M" "$tmp/options.csv" "$dir/"
         mmove -i "$disk@@1M" ::/EFI/BOOT/UefiSeven.ini "$dir/"
     fi
     virt-fw-vars -i "$base" -o "$tmp/$route.fd" "${trust[@]}" --secure-boot
