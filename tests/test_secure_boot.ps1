@@ -146,6 +146,12 @@ try {
         [IO.File]::WriteAllBytes($options, [byte[]]@(0))
         Expect-Failure 'Different file' { & $request @argsMok }
         if ([IO.File]::ReadAllBytes($options).Length -ne 1) { throw 'Overwrote existing options.csv' }
+        [IO.File]::Delete($options)
+        Expect-Failure 'StageOnly cannot change firmware boot order' { & $request @argsMok -RegisterShim }
+        & $request @argsMok
+        if ([Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($options)) -cne 'UefiSeven.efi,') {
+            throw 'Missing options.csv was not restored'
+        }
         [IO.File]::WriteAllBytes("$dir\shim\mmx64.efi.signed", [byte[]]@(0))
         Expect-Failure 'Unexpected SHA256' { & $request @argsMok }
     } finally {

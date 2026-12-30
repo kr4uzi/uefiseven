@@ -42,7 +42,7 @@ if ($enroll) {
         $enroll = $false
     }
 }
-$action = "Stage shim, MokManager, UefiSeven and public certificate SHA256 $(Get-CertificateFingerprint $cert)"
+$action = "Stage shim, MokManager, UefiSeven.efi, options.csv and public certificate SHA256 $(Get-CertificateFingerprint $cert)"
 if ($enroll) { $action += ' and queue a MOK request' }
 if ($RegisterShim) { $action += ' and put a new shim entry first in firmware boot order' }
 if (!$PSCmdlet.ShouldProcess($folder, $action)) { return }
@@ -61,7 +61,7 @@ if ($enroll) {
 }
 Copy-ShimFiles $folder $files
 if ($StageOnly) {
-    Write-Host 'Files staged only. Select shimx64.efi and use Enroll key from disk in MokManager.'
+    Write-Host 'Files staged only. Boot shimx64.efi. Use Enroll key from disk only if the key is new and no request is pending.'
     return
 }
 if ($enroll) {

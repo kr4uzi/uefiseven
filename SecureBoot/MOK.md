@@ -111,6 +111,20 @@ A `True` result means the certificate was visible in `MokListRT` on this boot.
 Check Secure Boot state separately. Booting Windows directly can leave this
 variable unavailable.
 
+## If shim cannot find `grubx64.efi`
+
+Shim falls back to that name if `options.csv` is missing. Check for both
+`options.csv` and `UefiSeven.efi` beside `shimx64.efi`. To restore a missing
+file, mount the ESP as above and run this command with the same signed
+image, certificate and shim files.
+
+```powershell
+.\SecureBoot\Request-UefiSevenMok.ps1 -DriveLetter S -StageOnly
+```
+
+This leaves enrollment and boot order unchanged. The script refuses to
+replace a file with different contents.
+
 ## Rollback
 
 Select the original Windows Boot Manager or another working trusted recovery
