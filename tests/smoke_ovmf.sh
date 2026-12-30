@@ -12,12 +12,30 @@ mcopy -i "$disk" "$image" ::/EFI/BOOT/BOOTX64.EFI
 sed -e 's/^skiperrors=0/skiperrors=1/' -e 's/^logfile=0/logfile=1/' \
     "$(dirname "$0")/../UefiSeven.ini" > "$tmp/UefiSeven.ini"
 mcopy -i "$disk" "$tmp/UefiSeven.ini" ::/EFI/BOOT/
-cp /usr/share/OVMF/OVMF_VARS_4M.fd "$tmp/vars.fd"
+code=/usr/share/OVMF/OVMF_CODE_4M.fd
+machine="${2:-q35}"
+extra=()
+expected='Not Found'
+if [[ $# == 4 ]]; then
+    # Trust only a disposable test certificate in addition to OVMF's defaults.
+    # The unsigned second application must be rejected by LoadImage.
+    code=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+    machine=q35,smm=on
+    extra=(-global driver=cfi.pflash01,property=secure,value=on)
+    openssl x509 -inform DER -in "$3" -out "$tmp/db.pem"
+    sbverify --cert "$tmp/db.pem" "$image"
+    virt-fw-vars -i /usr/share/OVMF/OVMF_VARS_4M.ms.fd -o "$tmp/vars.fd" \
+        --add-db 8fa591c4-dc67-4d6f-8fb3-39dddec3a259 "$tmp/db.pem" --secure-boot
+    mcopy -i "$disk" "$4" ::/EFI/BOOT/BOOTX64.ORIGINAL.EFI
+    expected='(Security Violation|Access Denied)'
+else
+    cp /usr/share/OVMF/OVMF_VARS_4M.fd "$tmp/vars.fd"
+fi
 status=0
 timeout --kill-after=5 25 qemu-system-x86_64 \
-    -machine "${2:-q35},accel=tcg" -m 512 -nodefaults -no-reboot -nic none \
+    -machine "$machine,accel=tcg" "${extra[@]}" -m 512 -nodefaults -no-reboot -nic none \
     -display none -serial "file:$tmp/serial" -device VGA \
-    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+    -drive if=pflash,format=raw,readonly=on,file="$code" \
     -drive "if=pflash,format=raw,file=$tmp/vars.fd" \
     -drive "if=virtio,format=raw,file=$disk" || status=$?
 # The firmware falls back to its menu after the expected load failure.
@@ -34,4 +52,4 @@ if grep -Eq 'CanWriteAtAddress:|Int10h IVT entry modified|EnsureMemoryLock:' "$t
     echo 'Attempted to replace a firmware-owned handler' >&2
     exit 1
 fi
-grep -Eiq "Unable to load '.*bootx64[.]original[.]efi'.*Not Found" "$tmp/log"
+grep -Eiq "Unable to load '.*bootx64[.]original[.]efi'.*$expected" "$tmp/log"

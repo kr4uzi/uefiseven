@@ -3,3 +3,10 @@ tags/
 compile*.sh
 compile*.bat
 *.log
+
+# Local Secure Boot material and signed builds
+*.cer
+*.pfx
+*.p12
+*.key
+*.signed.efi

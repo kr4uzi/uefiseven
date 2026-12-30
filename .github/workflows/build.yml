@@ -46,3 +46,56 @@ jobs:
             bash uefiseven/tests/smoke_ovmf.sh "$image" "$machine" || result=1
           done
           exit "$result"
+      - name: Pass the unsigned X64 build to the signing test
+        if: matrix.arch == 'X64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-efi
+          path: edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi
+          if-no-files-found: error
+          retention-days: 1
+
+  signing:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-efi
+          path: test-images
+      - name: Sign with a temporary Windows key and simulate firmware writes
+        working-directory: test-images
+        shell: powershell
+        run: ..\tests\test_secure_boot.ps1 -ImagePath .\UefiSeven.efi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: disposable-secure-boot-test
+          path: |
+            test-images/UefiSeven.efi
+            test-images/UefiSeven.signed.efi
+            test-images/UefiSeven.cer
+          if-no-files-found: error
+          retention-days: 1
+
+  secure-boot:
+    needs: signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: disposable-secure-boot-test
+          path: test-images
+      - name: Trust the Windows signature in OVMF and reject an unsigned child
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86 python3-virt-firmware sbsigntool
+          bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
+            test-images/UefiSeven.cer test-images/UefiSeven.efi

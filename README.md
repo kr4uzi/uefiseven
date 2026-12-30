@@ -10,6 +10,12 @@ UefiSeven installs a minimal Int10h handler in the memory before Windows boots u
 UefiSeven also contains a hack to enable screen output on hardwares that do not natively support 1024x768 as is needed by Windows Installer.
 Int10h handler comes with a macro, when enabled before compiling, that will enable serial console output which can be used to debug the handler itself.
 
+## Secure Boot
+
+To use your own signing certificate, follow the [Windows PowerShell steps](SecureBoot/README.md)
+before installing either copy. They cover signing, staging a public certificate
+for firmware setup, authorized enrollment and checking the firmware database.
+
 ## Installing Windows 7 x64
 
 UefiSeven runs before the original Windows boot manager. Keep a separate
@@ -69,8 +75,10 @@ loader. Building the shim for IA32 cannot boot an X64 Windows loader on
   handler is preserved and verifies the missing-loader log.
   Ubuntu packages are `mtools`, `ovmf` and `qemu-system-x86`.
 
-The tests use no Windows images. Real Windows startup and Secure Boot trust
-must be verified separately. This application does not sign or modify Windows.
+CI also signs the X64 build with a disposable Windows key, tests enrollment
+against simulated firmware variables and boots the signed image in a Secure Boot
+OVMF VM that rejects an unsigned next stage. These tests use no Windows boot
+files. Verify actual hardware and the Windows boot manager separately.
 
 ## Credits
 

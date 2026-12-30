@@ -1,0 +1,135 @@
+#Requires -Version 5.1
+# Run from a scratch directory with an unsigned X64 UefiSeven.efi. Exercise the
+# real Windows key store, SignTool and EFI formatter, but never access firmware.
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$ImagePath)
+
+$ErrorActionPreference = 'Stop'
+$tools = Join-Path $PSScriptRoot '..\SecureBoot'
+$new = Join-Path $tools 'New-UefiSevenKey.ps1'
+$sign = Join-Path $tools 'Sign-UefiSeven.ps1'
+$prepare = Join-Path $tools 'Prepare-UefiSevenEnrollment.ps1'
+$install = Join-Path $tools 'Install-UefiSevenKey.ps1'
+. "$tools\Common.ps1"
+Import-Module SecureBoot
+Add-Type -AssemblyName System.Security
+
+function Expect-Failure([string]$Pattern, [scriptblock]$Action) {
+    try { & $Action } catch {
+        if ($_.Exception.Message -match $Pattern) { return }
+        throw
+    }
+    throw "Expected failure matching $Pattern"
+}
+
+$state = @{ Mode = 0; Writes = 0; DropOld = $false; Ignore = $false }
+function Get-Volume($DriveLetter) {
+    [pscustomobject]@{ FileSystem = $state.FileSystem }
+}
+
+function Get-SecureBootUEFI($Name) {
+    switch ($Name) {
+        SetupMode { $bytes = [byte[]]@($state.Mode) }
+        db { $bytes = $state.Db }
+        KEK { $bytes = $state.Kek }
+        default { throw "Unexpected read of $Name" }
+    }
+    [pscustomobject]@{ Bytes = $bytes }
+}
+
+function Set-SecureBootUEFI($Name, $Content, $Time, [switch]$AppendWrite, $SignedFilePath) {
+    if ($Name -cne 'db' -or !$AppendWrite -or !$Time) { throw 'Expected only a timed db append' }
+    if ($state.Mode -eq 0) {
+        $payload = [IO.File]::ReadAllBytes([IO.Path]::ChangeExtension($SignedFilePath, $null))
+        $info = [Security.Cryptography.Pkcs.ContentInfo]::new($payload)
+        $cms = [Security.Cryptography.Pkcs.SignedCms]::new($info, $true)
+        $cms.Decode([IO.File]::ReadAllBytes($SignedFilePath))
+        $cms.CheckSignature($true)
+        if ($cms.SignerInfos[0].Certificate.Thumbprint -ne $state.Thumbprint) { throw 'Wrong KEK' }
+    } elseif ($SignedFilePath) { throw 'Unexpected KEK signature' }
+    $state.Writes++
+    if ($state.Ignore) { return }
+    if ($state.DropOld) { $state.Db = @() }
+    $state.Db = [byte[]]($state.Db + $Content)
+}
+
+$dir = (Get-Location).Path
+$cer = Join-Path $dir 'UefiSeven.cer'
+$signed = Join-Path $dir 'UefiSeven.signed.efi'
+$temp = Join-Path $dir ([guid]::NewGuid().ToString())
+$null = New-Item -ItemType Directory -Path $temp
+$keys = @()
+try {
+    $hash = (Get-FileHash -LiteralPath $ImagePath).Hash
+    & $new
+    $public = Read-PublicCertificate $cer
+    $keys += $public.Thumbprint
+    if ($public.HasPrivateKey) { throw 'Expected public DER' }
+    $local = Get-Item -LiteralPath "Cert:\CurrentUser\My\$($public.Thumbprint)"
+    $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($local)
+    if ($rsa.KeySize -ne 2048 -or $rsa.Key.ExportPolicy -ne 0) { throw 'Incorrect key policy' }
+    $rsa.Dispose()
+    Expect-Failure 'new .cer' { & $new }
+    Expect-Failure 'PE image' { & $sign -ImagePath $cer }
+    Expect-Failure 'new .efi' { & $sign -ImagePath $ImagePath -OutputPath $ImagePath }
+    & $sign -ImagePath $ImagePath
+    Expect-Failure 'new .efi' { & $sign -ImagePath $ImagePath }
+    Expect-Failure 'already has' { & $sign -ImagePath $signed -OutputPath "$temp\again.efi" }
+    if ((Get-FileHash -LiteralPath $ImagePath).Hash -ne $hash) { throw 'Input changed' }
+
+    $kekFile = Join-Path $temp 'Test KEK.cer'
+    & $new -CertificatePath $kekFile
+    $state.Thumbprint = (Read-PublicCertificate $kekFile).Thumbprint
+    $keys += $state.Thumbprint
+    # A PSDrive maps the staging script's drive letter into our temp directory.
+    $drive = 90..68 | ForEach-Object { [string][char]$_ } |
+        Where-Object { !(Get-PSDrive -Name $_ -ErrorAction SilentlyContinue) } | Select-Object -First 1
+    $null = New-PSDrive -Name $drive -PSProvider FileSystem -Root $temp -Scope Local
+    try {
+        $state.FileSystem = 'NTFS'
+        Expect-Failure 'FAT' { & $prepare -DriveLetter $drive }
+        $state.FileSystem = 'FAT32'
+        & $prepare -DriveLetter $drive -RestartToFirmware -WhatIf
+        if (Test-Path "$temp\UefiSeven.cer") { throw 'WhatIf wrote the certificate' }
+        & $prepare -DriveLetter $drive
+        & $prepare -DriveLetter $drive
+        if ((Get-FileHash "$temp\UefiSeven.cer").Hash -ne (Get-FileHash $cer).Hash) { throw 'Incorrect USB copy' }
+        Expect-Failure 'different certificate' { & $prepare -DriveLetter $drive -CertificatePath $kekFile }
+    } finally {
+        Remove-PSDrive -Name $drive
+    }
+
+    $owner = [guid]::NewGuid()
+    $state.Kek = (Format-SecureBootUEFI -Name KEK -SignatureOwner $owner -FormatWithCert -CertificateFilePath $kekFile).Content
+    $old = (Format-SecureBootUEFI -Name db -SignatureOwner $owner -Algorithm SHA256 -Hash ('01' * 32)).Content
+    $state.Db = [byte[]]$old
+    if (& $install -CheckOnly) { throw 'False match' }
+    Expect-Failure 'User Mode' { & $install -Confirm:$false }
+    Expect-Failure 'separate KEK' { & $install -KekThumbprint $public.Thumbprint -Confirm:$false }
+    & $install -KekThumbprint $state.Thumbprint -WhatIf
+    if ($state.Writes) { throw 'Unexpected firmware write' }
+    & $install -KekThumbprint $state.Thumbprint -Confirm:$false
+    & $install -Confirm:$false
+    if ($state.Writes -ne 1 -or !(& $install -CheckOnly)) { throw 'Expected one authenticated append' }
+
+    $state.Mode = 1
+    $state.Db = [byte[]]@(0, 1)
+    Expect-Failure 'Truncated' { & $install -Confirm:$false }
+    $state.Db = [byte[]]::new(28)
+    Expect-Failure 'Invalid EFI' { & $install -Confirm:$false }
+    if ($state.Writes -ne 1) { throw 'Invalid db was modified' }
+    $state.Db = [byte[]]$old
+    $state.Ignore = $true
+    Expect-Failure 'did not retain' { & $install -Confirm:$false }
+    $state.Ignore = $false
+    $state.DropOld = $true
+    Expect-Failure 'existing entry is missing' { & $install -Confirm:$false }
+    $state.DropOld = $false
+    $state.Db = [byte[]]$old
+    & $install -Confirm:$false
+    if (!(& $install -CheckOnly)) { throw 'Setup Mode append failed' }
+    Write-Host 'Signing and simulated firmware checks passed.'
+} finally {
+    foreach ($id in $keys) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$id" -DeleteKey }
+    Remove-Item -LiteralPath $temp -Recurse -Force
+}
