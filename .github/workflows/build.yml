@@ -29,5 +29,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-multilib nasm uuid-dev
+          git -C edk2 submodule update --init MdeModulePkg/Library/BrotliCustomDecompressLib/brotli
       - name: Build and check the EFI application
         run: bash uefiseven/build_uefiseven.sh edk2 ${{ matrix.arch }}
