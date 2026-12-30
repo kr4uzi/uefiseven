@@ -42,6 +42,10 @@ count, = unpack_from('<H', data, pe + 6)
 optional, = unpack_from('<H', data, pe + 20)
 start = pe + 24 + optional
 sections = [unpack_from('<8sIIII', data, start + i * 40) for i in range(count)]
+if arch == 'X64':
+    alignment, = unpack_from('<I', data, pe + 24 + 32)
+    if alignment < 4096 or any(section[2] % 4096 for section in sections):
+        raise SystemExit('X64 sections must be page-aligned for shim')
 [(name, size, rva, raw, pos)] = [s for s in sections if s[0].rstrip(b'\0') == b'.sbat']
 if size > raw or data[pos:pos + size] != Path(csv).read_bytes():
     raise SystemExit('Missing or incorrect SBAT metadata')
