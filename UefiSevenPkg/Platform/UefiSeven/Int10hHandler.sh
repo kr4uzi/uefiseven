@@ -83,4 +83,4 @@ cut -c 11-28 -- "$STEM".disasm \
   printf '};\n'
   printf '#endif\n'
 } \
-| todos >"$STEM".h
+| awk '{ printf "%s\r\n", $0 }' >"$STEM".h

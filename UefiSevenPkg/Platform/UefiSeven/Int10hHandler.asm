@@ -74,8 +74,11 @@ InterruptHandlerEntry:
 
   DebugLog   StrUnknownFunction
 
-Hang:
-  jmp        Hang
+  ; An unknown VBE call must fail. Other BIOS video services have
+  ; no common error convention, so leave the caller's registers alone.
+  cmp        ah, 0x4f
+  je         Unsupported
+  iret
 
 
 GetInfo:
@@ -115,22 +118,22 @@ GetModeInfo:
   ;   ES:DI = pointer to VESA_BIOS_EXTENSIONS_MODE_INFORMATION_BLOCK buffer
   ; Outputs:
   ;   AX    = return status
-  push       es           ; store registers on stack
+  DebugLog   StrEnterGetModeInfo
+
+  ; Validate before saving registers. Both exits use the original IRET frame.
+  cmp        cx, 0x00f1
+  je         GetKnownModeInfo1
+  cmp        cx, 0x40f1   ; callers may include the linear framebuffer bit
+  je         GetKnownModeInfo1
+  DebugLog   StrUnknownMode
+  jmp        Unsupported
+
+GetKnownModeInfo1:
+  push       es
   push       di
   push       ds
   push       si
   push       cx
-
-  DebugLog   StrEnterGetModeInfo
-
-  and        cx, ~0x4000  ; clear potentially set LFB (linear frame buffer) bit in mode number
-  cmp        cx, 0x00f1   ; offer information on only known mode
-  je         GetKnownModeInfo1
-
-  DebugLog   StrUnknownMode
-
-  jmp        Hang
-GetKnownModeInfo1:
   push       cs
   pop        ds           ; load the code segment address to DS
   mov        si, VbeModeInfo ; load offset of VbeModeInfo from program start to SI
@@ -153,29 +156,13 @@ SetMode:
   ;   ES:DI = pointer to VESA_BIOS_EXTENSIONS_CRTC_INFORMATION_BLOCK structure
   ; Outputs:
   ;   AX    = return status
-  push       dx           ; store registers on stack
-  push       ax
-
   DebugLog   StrEnterSetMode
 
-  cmp        bx, 0x40f1   ; 0x40f1 mode
-                          ; <15>=0 Clear display memory
-                          ; <14>=1 Use linear/flat frame buffer model
-                          ; <13:12>=00 Reserved (must be 0)
-                          ; <11>=0 Use current default refresh rate
-                          ; <10:9>00
-                          ; <8:0>=011110001 Mode Number 241 ???
-                          ; to identify available modes use sudo hwinfo --framebuffer
-  je         SetKnownMode1
-
+  ; Only the mode already configured by the EFI application is available.
+  cmp        bx, 0x40f1
+  je         Success
   DebugLog   StrUnknownMode
-
-  jmp        Hang
-SetKnownMode1:
-  ; everything is done by the efi shim
-  pop        ax           ; restore registers from stack
-  pop        dx
-  jmp        Success      ; ax=0x4f
+  jmp        Unsupported
 
 
 GetMode:
@@ -235,7 +222,7 @@ SetModeLegacy:
   cmp        al, 0x12     ; 80x30 chars @ 640x480x256
   je         SetKnownModeLegacy2
   DebugLog   StrUnknownMode
-  jmp        Hang
+  iret                    ; unsupported legacy mode, no changes
 SetKnownModeLegacy1:
   mov        al, 0x30     ; return success value
   jmp        SetModeLegacyDone
@@ -298,11 +285,15 @@ SerialPrint:
   and al, 0111_1111b   ;Set DLAB=0
   out dx,al
 
+  cld
 SerialPrintLoop:
+  mov cx, 0xffff            ; a missing or busy UART must not block boot
+SerialWait:
   mov dx, 03F8h + 05h       ;Line Status Register: 0x3F8 + 0x5
   in al, dx
   test al, 0010_0000b  ;Use bit 5 to see if THR is empty
-  jz SerialPrintLoop
+  loopz SerialWait
+  jz SerialPrintDone
   lodsb
   cmp        al, 0
   je         SerialPrintDone
