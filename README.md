@@ -10,18 +10,44 @@ UefiSeven installs a minimal Int10h handler in the memory before Windows boots u
 UefiSeven also contains a hack to enable screen output on hardwares that do not natively support 1024x768 as is needed by Windows Installer.
 Int10h handler comes with a macro, when enabled before compiling, that will enable serial console output which can be used to debug the handler itself.
 
-## Usage instructions
-1. Prepare Windows 7 installation USB Drive
-2. Rename bootx64.efi at (UsbDrive)\EFI\Boot\ to bootx64.original.efi
-3. Unpack bootx64.efi from UefiSeven archive and copy it to (UsbDrive)\EFI\Boot\
-4. Finish initial installation and wait for reboot prompt
-5. Power off computer
-6. Rename bootmgfw.efi at (HDD)\EFI\Microsoft\Boot\ to bootmgfw.original.efi
-7. Copy UefiSeven bootx64.efi to (HDD)\EFI\Microsoft\Boot\bootmgfw.efi using EFI shell
+## Installing Windows 7 x64
 
-## Settings
-Settings can be applied by placing UefiSeven.ini file in the directory containing the main efi file.
-Refer to the sample configuration file for available options.
+UefiSeven runs before the original Windows boot manager. Keep a separate
+backup of both bootloaders and a way to boot recovery media. Use the **X64**
+build for both steps. The file built from source is named `UefiSeven.efi`.
+
+| When | Directory | Rename the existing Windows file to | Install UefiSeven as |
+| --- | --- | --- | --- |
+| Before starting Setup | USB drive `\EFI\Boot\` | `bootx64.original.efi` | `bootx64.efi` |
+| Before the first boot from disk | Target disk EFI System Partition `\EFI\Microsoft\Boot\` | `bootmgfw.original.efi` | `bootmgfw.efi` |
+
+1. Start with UEFI-bootable Windows 7 x64 media. Check for the original
+   `\EFI\Boot\bootx64.efi` before changing anything. If it is missing,
+   prepare compatible UEFI media first. The shim cannot replace that file's function.
+2. Apply the USB row. Boot the USB in UEFI mode and let Setup copy and expand
+   the Windows files. Wait until Setup requests its first restart.
+3. At that restart, use the firmware boot menu to enter a UEFI shell or
+   separate recovery environment. Locate the target disk's FAT EFI System
+   Partition. It is normally hidden and separate from the Windows partition.
+   Verify the disk and directory before applying the second row.
+4. Boot **Windows Boot Manager** on the target disk to continue Setup.
+
+If a `.original.efi` already exists, verify the backup before making changes.
+To undo a step, restore the original Windows file to its original name in
+the corresponding directory. On multi-boot systems the installed Windows
+boot manager can be shared by several installations.
+
+## Settings and diagnostics
+
+Place [UefiSeven.ini](UefiSeven.ini) beside the copy that actually runs.
+The USB and installed copies have separate settings. Set `logfile=1` to
+write `UefiSeven.log` in that directory. It must be writable. Each launch
+starts a new log, so save the previous one first. Use `verbose=1` for
+on-screen diagnostics if the medium is read-only.
+
+A missing-loader message identifies the path the firmware tried to load.
+Check the backup name in the matching row above. A successful video
+handler check only confirms that UefiSeven reached that stage.
 
 ## Build instructions
 
@@ -31,7 +57,21 @@ with a matching loader on 32-bit firmware. Windows 7 x86 has no native UEFI
 loader. Building the shim for IA32 cannot boot an X64 Windows loader on
 32-bit firmware.
 
+## Tests
+
+- `python3 tests/test_int10h.py -v` requires NASM and Python Unicorn 2.1.4.
+  It runs the assembled handler, including failure paths, in 16-bit emulation.
+- `bash tests/test_efi.sh ../edk2` exercises the production file and loader
+  code with stubbed EFI services and GCC sanitizers on x86-64 Linux.
+- `bash tests/smoke_ovmf.sh ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi`
+  boots a disposable FAT disk under QEMU and verifies the missing-loader log.
+  Ubuntu packages are `mtools`, `ovmf` and `qemu-system-x86`.
+
+The tests use no Windows images. Real Windows startup and Secure Boot trust
+must be verified separately. This application does not sign or modify Windows.
+
 ## Credits
+
 * Original VgaShim project
 * OVMF project
 * EDK II project
