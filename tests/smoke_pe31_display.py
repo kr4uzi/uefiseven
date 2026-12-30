@@ -24,6 +24,12 @@ def qmp(vm, command, **args):
     raise RuntimeError("QEMU exited before replying")
 
 
+def monitor_words(raw, count):
+    # The monitor prefixes every eight-byte row with its address.
+    data = bytes(int(b, 16) for row in raw.splitlines() for b in row.partition(":")[2].split())
+    return struct.unpack(f"<{count}H", data)
+
+
 def check_bochs(vm):
     # Standard VGA shares the same PCI ID. Require class 0380, no ROM or
     # I/O BAR, and no second display anywhere on the PCI bus.
@@ -138,7 +144,7 @@ def exercise(vm, work, no_vga, crash_screen=False, cirrus=False):
 
     def read_words(physical, count):
         raw = qmp(vm, "human-monitor-command", **{"command-line": f"xp /{2 * count}bx {physical:#x}"})
-        return struct.unpack(f"<{count}H", bytes(int(b, 16) for b in raw.partition(":")[2].split()))
+        return monitor_words(raw, count)
 
     offset, segment = read_words(0x40, 2)
     if offset != 512 or not segment:

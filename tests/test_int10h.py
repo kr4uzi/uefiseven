@@ -10,6 +10,7 @@ from pathlib import Path
 
 from unicorn import Uc, UC_ARCH_X86, UC_HOOK_INSN, UC_MODE_16
 from unicorn import x86_const as x86
+from smoke_pe31_display import monitor_words
 
 SOURCE = Path(__file__).resolve().parents[1] / 'UefiSevenPkg/Platform/UefiSeven'
 ROM = 0xc0000
@@ -33,6 +34,15 @@ def assemble(*args):
         out = Path(directory) / 'handler.bin'
         subprocess.run(['nasm', *args, '-o', out, SOURCE / 'Int10hHandler.asm'], check=True)
         return out.read_bytes()
+
+
+class MonitorDump(unittest.TestCase):
+    def test_vbe_rows(self):
+        first = "000000000009d000: 0x00 0x02 0x00 0x9d 0x00 0x00 0x00 0x00\r\n"
+        last = "000000000009d008: 0x80 0x02 0xe0 0x01\r\n"
+        self.assertEqual(monitor_words(first + last, 6), (512, 0x9d00, 0, 0, 640, 480))
+        with self.assertRaises(struct.error):
+            monitor_words(first, 6)
 
 
 class Int10h(unittest.TestCase):
