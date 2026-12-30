@@ -9,7 +9,8 @@ truncate -s 64M "$disk"
 mformat -i "$disk" -F ::
 mmd -i "$disk" ::/EFI ::/EFI/BOOT
 mcopy -i "$disk" "$image" ::/EFI/BOOT/BOOTX64.EFI
-printf '[config]\r\nskiperrors=1\r\nverbose=0\r\nlogfile=1\r\n' > "$tmp/UefiSeven.ini"
+sed -e 's/^skiperrors=0/skiperrors=1/' -e 's/^logfile=0/logfile=1/' \
+    "$(dirname "$0")/../UefiSeven.ini" > "$tmp/UefiSeven.ini"
 mcopy -i "$disk" "$tmp/UefiSeven.ini" ::/EFI/BOOT/
 cp /usr/share/OVMF/OVMF_VARS_4M.fd "$tmp/vars.fd"
 status=0
@@ -26,5 +27,5 @@ if ! mcopy -i "$disk" ::/EFI/BOOT/UefiSeven.log "$tmp/log"; then
     exit 1
 fi
 cat "$tmp/log"
-grep -Fq 'UefiSeven ' "$tmp/log"
+grep -Fq 'Pre-boot Int10h sanity check success' "$tmp/log"
 grep -Eiq "Unable to load '.*bootx64[.]original[.]efi'.*Not Found" "$tmp/log"

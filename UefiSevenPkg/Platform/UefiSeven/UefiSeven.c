@@ -385,23 +385,24 @@ CanWriteAtAddress (
   IN  EFI_PHYSICAL_ADDRESS  Address
   )
 {
-  BOOLEAN   CanWrite;
-  UINT8     *TestPtr;
-  UINT8     OldValue;
+  volatile UINT8  *TestPtr;
+  UINT8           OldValue;
+  UINT8           Probe;
+  BOOLEAN         CanWrite;
 
-  if (Address > MAX_UINTN) {
+  if ((Address == 0) || (Address > MAX_UINTN)) {
     return FALSE;
   }
 
-  TestPtr = (UINT8 *)(UINTN)Address;
+  // Firmware may ignore a write. Ordinary C memory semantics let the
+  // optimizer fold the comparison to TRUE and omit both accesses.
+  TestPtr = (volatile UINT8 *)(UINTN)Address;
   OldValue = *TestPtr;
-
-  *TestPtr = *TestPtr + 1;
-  CanWrite = OldValue != *TestPtr;
-
+  Probe = (UINT8)(OldValue ^ 1);
+  *TestPtr = Probe;
+  CanWrite = (*TestPtr == Probe);
   *TestPtr = OldValue;
-
-  return CanWrite;
+  return CanWrite && (*TestPtr == OldValue);
 }
 
 
@@ -859,6 +860,7 @@ UefiMain (
   Status = ShimVesaInformation (VGA_ROM_ADDRESS, &Int10hHandlerAddress);
   if (EFI_ERROR (Status)) {
     PrintError (L"VESA information could not be filled in, aborting\n");
+    EnsureMemoryLock (VGA_ROM_ADDRESS, (UINT32)VGA_ROM_SIZE, LOCK);
     goto Exit;
   } else {
     // Convert from 32bit physical address to real mode segment address.
