@@ -14,19 +14,19 @@ $volume = Get-Volume -DriveLetter $DriveLetter
 if ($volume.FileSystem -notin 'FAT', 'FAT32') { throw 'Choose a FAT or FAT32 volume readable by your firmware.' }
 $file = "$($DriveLetter):\UefiSeven.cer"
 $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($file)
-if (Test-Path -LiteralPath $file) {
-    $existing = Read-PublicCertificate $file
-    if ([Convert]::ToBase64String($existing.RawData) -cne [Convert]::ToBase64String($cert.RawData)) {
-        throw "A different certificate already exists at $file."
-    }
-} elseif ($PSCmdlet.ShouldProcess($file, 'Stage public certificate')) {
+if (!(Test-Path -LiteralPath $target) -and $PSCmdlet.ShouldProcess($file, 'Stage public certificate')) {
     $stream = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
     try { $stream.Write($cert.RawData, 0, $cert.RawData.Length) } finally { $stream.Dispose() }
-} elseif (!$WhatIfPreference) { return }
+}
 
 if (!$WhatIfPreference) {
+    if (!(Test-Path -LiteralPath $target)) { return }
+    $staged = Read-PublicCertificate $target
+    if ([Convert]::ToBase64String($staged.RawData) -cne [Convert]::ToBase64String($cert.RawData)) {
+        throw "A different certificate is present at $file."
+    }
     Write-Host "In firmware, append $file to the Secure Boot db. Keep existing keys."
-    Write-Host "Certificate SHA256: $((Get-FileHash -LiteralPath $file).Hash)"
+    Write-Host "Certificate SHA256: $((Get-FileHash -LiteralPath $target).Hash)"
 }
 if ($RestartToFirmware -and $PSCmdlet.ShouldProcess($env:COMPUTERNAME, 'Restart into firmware settings now')) {
     if ($PSCmdlet.ShouldContinue('Save work and have your BitLocker recovery key ready. Restart now?', 'UEFI setup')) {

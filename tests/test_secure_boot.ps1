@@ -40,7 +40,7 @@ function Get-SecureBootUEFI($Name) {
 function Set-SecureBootUEFI($Name, $Content, $Time, [switch]$AppendWrite, $SignedFilePath) {
     if ($Name -cne 'db' -or !$AppendWrite -or !$Time) { throw 'Expected only a timed db append' }
     if ($state.Mode -eq 0) {
-        $payload = [IO.File]::ReadAllBytes([IO.Path]::ChangeExtension($SignedFilePath, $null))
+        $payload = [IO.File]::ReadAllBytes(($SignedFilePath -replace '\.p7$', ''))
         $info = [Security.Cryptography.Pkcs.ContentInfo]::new($payload)
         $cms = [Security.Cryptography.Pkcs.SignedCms]::new($info, $true)
         $cms.Decode([IO.File]::ReadAllBytes($SignedFilePath))

@@ -80,7 +80,7 @@ try {
     [IO.File]::WriteAllBytes($cer, $cert.RawData)
     $update = Format-SecureBootUEFI -Name db -AppendWrite -FormatWithCert `
         -CertificateFilePath $cer -SignatureOwner '8fa591c4-dc67-4d6f-8fb3-39dddec3a259' `
-        -Time ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')) -SignableFilePath $request
+        -Time ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)) -SignableFilePath $request
     $newEntries = @(Read-Signatures $update.Content)
     if (!$update.AppendWrite -or $update.Name -ne 'db' -or
         $newEntries.Count -ne 1 -or $newEntries[0] -cne $entry) {
