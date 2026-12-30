@@ -105,7 +105,7 @@ def stage(cache, work, shim, gop_console=None, desktop=False):
     if gop_console:
         shutil.copyfile(gop_console, work / "U7Console.exe")
         updates += "add U7Console.exe /Windows/System32/U7Console.exe\n"
-        # /b shares cmd.exe's real console and leaves its input queue alone.
+        # Launch in the background. Only text mode attaches to this cmd.exe.
         startup += b'start "" /b "%SystemRoot%\\System32\\U7Console.exe"'
         startup += b" --desktop\r\n" if desktop else b"\r\n"
     (work / "startnet.cmd").write_bytes(startup + b"echo WinPE 3.1 - wpeinit returned %PE_RC%\r\n")

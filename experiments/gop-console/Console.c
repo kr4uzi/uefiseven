@@ -164,11 +164,19 @@ static void mirror_desktop(PVOID block, HDC dc, DWORD *pixels)
     }
 }
 
-static void mirror_console(HANDLE console, PVOID block, HDC dc, DWORD *pixels)
+static void mirror_console(PVOID block, HDC dc, DWORD *pixels)
 {
     TEXTMETRICW tm;
     if (!GetTextMetricsW(dc, &tm) || tm.tmAveCharWidth <= 0 ||
         tm.tmAveCharWidth > (WIDTH - LEFT) / COLS || tm.tmHeight > LINE - 2)
+        return;
+    /* Only text mode needs the console of the cmd.exe that started us. */
+    if (!AttachConsole(ATTACH_PARENT_PROCESS) && GetLastError() != ERROR_ACCESS_DENIED)
+        return; /* ERROR_ACCESS_DENIED means we are already attached. */
+    SetConsoleCtrlHandler(NULL, TRUE); /* Leave Ctrl+C to the running command. */
+    HANDLE console = CreateFileW(L"CONOUT$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 NULL, OPEN_EXISTING, 0, NULL);
+    if (console == INVALID_HANDLE_VALUE)
         return;
     SetTextColor(dc, RGB(230, 230, 230));
     SetBkColor(dc, RGB(0, 0, 0));
@@ -183,6 +191,7 @@ static void mirror_console(HANDLE console, PVOID block, HDC dc, DWORD *pixels)
         }
         Sleep(100);
     }
+    CloseHandle(console);
 }
 
 int main(int argc, char **argv)
@@ -190,17 +199,9 @@ int main(int argc, char **argv)
     BOOL desktop = argc == 2 && !strcmp(argv[1], "--desktop");
     if (argc != 1 && !desktop)
         return 2;
-    /* Ctrl+C belongs to cmd.exe and whichever command is running. */
-    SetConsoleCtrlHandler(NULL, TRUE);
-    HANDLE console = CreateFileW(L"CONOUT$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                 NULL, OPEN_EXISTING, 0, NULL);
-    if (console == INVALID_HANDLE_VALUE)
-        return 1;
     PVOID block;
-    if (WmiOpenBlock(&display, WMIGUID_EXECUTE, &block) != ERROR_SUCCESS) {
-        CloseHandle(console);
+    if (WmiOpenBlock(&display, WMIGUID_EXECUTE, &block) != ERROR_SUCCESS)
         return 1;
-    }
 
     BITMAPINFO bitmap = {0};
     bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -220,13 +221,12 @@ int main(int argc, char **argv)
                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                FIXED_PITCH | FF_MODERN, L"Lucida Console");
             if (font && SelectObject(dc, font))
-                mirror_console(console, block, dc, pixels);
+                mirror_console(block, dc, pixels);
         }
     }
     if (dc) DeleteDC(dc);
     if (font) DeleteObject(font);
     if (dib) DeleteObject(dib);
     WmiCloseBlock(block);
-    CloseHandle(console);
     return 1; /* Only returns if the console, GDI or the display device failed. */
 }

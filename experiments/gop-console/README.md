@@ -22,15 +22,16 @@ can draw the console and other windows after Windows takes over the machine.
    request is a row number from 0 through 767 and 4096 bytes of pixels.
    The method accepts no address, cannot read pixels back and rejects
    other request sizes. See the [Microsoft ACPI WMI sample](https://github.com/microsoft/Windows-driver-samples/tree/main/wmi/wmiacpi).
-4. After `wpeinit`, `startnet.cmd` starts U7Console.exe in the existing
-   console. It renders into an offscreen bitmap and sends changed scanlines.
+4. After `wpeinit`, `startnet.cmd` launches `U7Console.exe` in the background.
+   It renders into an offscreen bitmap and sends changed scanlines.
    Windows handles keyboard input, mouse movement and window focus.
 
 ## Choose a display mode
 
-- `--gop-console` reads the visible cells of one console with
+- `--gop-console` attaches to the parent command prompt, reads its cells with
   `ReadConsoleOutputW` and draws up to 80 columns and 32 rows in monochrome.
-- `--gop-desktop` starts the same helper with `--desktop`. In the test VM
+- `--gop-desktop` starts the same helper with `--desktop` as a GUI process.
+  It needs no console window or `CONOUT$` handle. In the test VM
   it centers the 800×600 desktop on the 1024×768 surface. Windows reports
   success for a screen `BitBlt` here, but the result contains almost no
   pixels. The helper collects up to 128 visible, non-minimized windows,
