@@ -15,11 +15,11 @@ jobs:
       matrix:
         arch: [X64, IA32]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           path: uefiseven
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: tianocore/edk2
           ref: 7b4a99be8a39c12d3a7fc4b8db9f0eab4ac688d5 # edk2-stable202108
@@ -29,6 +29,5 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-multilib nasm uuid-dev
-          git -C edk2 submodule update --init BaseTools/Source/C/BrotliCompress/brotli
       - name: Build and check the EFI application
         run: bash uefiseven/build_uefiseven.sh edk2 ${{ matrix.arch }}

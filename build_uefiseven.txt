@@ -3,7 +3,6 @@ The example keeps EDK II in a separate directory beside UefiSeven.
 
 sudo apt-get install build-essential gcc-multilib git nasm python3 uuid-dev
 git clone --depth 1 --branch edk2-stable202108 https://github.com/tianocore/edk2.git ../edk2
-git -C ../edk2 submodule update --init BaseTools/Source/C/BrotliCompress/brotli
 bash build_uefiseven.sh ../edk2 X64
 bash build_uefiseven.sh ../edk2 IA32
 

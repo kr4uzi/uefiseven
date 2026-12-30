@@ -13,7 +13,8 @@ export PYTHON_COMMAND=python3
 # edksetup interprets its caller's positional parameters as setup options.
 set --
 source ./edksetup.sh
-make -C BaseTools/Source/C -j2 HOST_ARCH=X64
+# UefiSeven only needs the EFI image tools. Avoid building unrelated Brotli and firmware-volume utilities.
+make -C BaseTools/Source/C -j2 HOST_ARCH=X64 GenFw GenFfs GenSec
 build -a "$arch" -t GCC5 -b RELEASE -p UefiSevenPkg/UefiSevenPkg.dsc
 image="Build/UefiSevenPkg/RELEASE_GCC5/$arch/UefiSeven.efi"
 python3 - "$arch" "$image" <<'PY'
