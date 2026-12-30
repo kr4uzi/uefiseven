@@ -57,12 +57,50 @@ function Get-CertificateEntry($Certificate) {
     "a5c059a1-94e4-4aa7-87b5-ab155c2bf072/$([Convert]::ToBase64String($Certificate.RawData))"
 }
 
-function Invoke-SignTool {
+function Find-SdkSignTool {
     # Use the SDK installation, including when running as administrator.
     $bin = [Environment]::GetFolderPath('ProgramFilesX86') + '\Windows Kits\10\bin'
-    $tool = Get-ChildItem -Path "$bin\10.*\x64\signtool.exe" -File -ErrorAction SilentlyContinue |
+    Get-ChildItem -Path "$bin\10.*\x64\signtool.exe" -File -ErrorAction SilentlyContinue |
         Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
-    if (!$tool) { throw 'Install the Windows SDK Signing Tools for Desktop Apps.' }
-    & $tool.FullName sign /fd SHA256 @args
-    if ($LASTEXITCODE -ne 0) { throw "SignTool failed with exit code $LASTEXITCODE." }
+}
+
+function Get-SignToolDownload {
+    # X64 SignTool from Microsoft.Windows.SDK.BuildTools 10.0.22621.2428.
+    $url = 'https://msdl.microsoft.com/download/symbols/signtool.exe/78654E037a000/signtool.exe'
+    $client = New-Object Net.WebClient
+    $original = [Net.ServicePointManager]::SecurityProtocol
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = 3072 # TLS 1.2
+        return ,$client.DownloadData($url)
+    } catch {
+        throw "Could not download SignTool from $url. Install the Windows SDK Signing Tools for Desktop Apps for offline use. $_"
+    } finally {
+        $client.Dispose()
+        [Net.ServicePointManager]::SecurityProtocol = $original
+    }
+}
+
+function Invoke-SignTool {
+    $tool = Find-SdkSignTool
+    $work = $null
+    try {
+        if ($tool) {
+            $exe = $tool.FullName
+        } else {
+            Write-Host 'Downloading x64 SignTool from Microsoft for the KEK signature.'
+            $bytes = Get-SignToolDownload
+            if ((Get-DataSha256 $bytes) -ne 'cd8015e0de5f7aff52ea1971f58c7853ad7b53380b5bed685b60de76947cd9fa') {
+                throw 'Unexpected SignTool SHA256. Nothing was executed.'
+            }
+            # This command runs elevated. Use a fresh, admin-only location for the executable and DLL search.
+            $path = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) ("UefiSeven-" + [guid]::NewGuid())
+            $work = New-Item -ItemType Directory -Path $path -ErrorAction Stop
+            $exe = Join-Path $work.FullName 'signtool.exe'
+            [IO.File]::WriteAllBytes($exe, $bytes)
+        }
+        & $exe sign /fd SHA256 @args
+        if ($LASTEXITCODE -ne 0) { throw "SignTool failed with exit code $LASTEXITCODE." }
+    } finally {
+        if ($work) { Remove-Item -LiteralPath $work.FullName -Recurse -Force }
+    }
 }

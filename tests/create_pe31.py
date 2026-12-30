@@ -51,7 +51,7 @@ def fetch(cache, name, url, size, digest, offset=None):
                                       response.headers.get("Content-Range") != f"bytes {span}/{ISO_SIZE}"):
                 raise ValueError(f"{name}: expected AIK byte range {span}")
             if offset is None and response.status != 200:
-                raise ValueError(f"{name}: expected the complete update package")
+                raise ValueError(f"{name}: expected the complete file")
             while block := response.read(1024 * 1024):
                 if f.tell() + len(block) > size:
                     raise ValueError(f"{name}: oversized response")

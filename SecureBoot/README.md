@@ -90,9 +90,15 @@ This optional direct update requires **elevated Windows PowerShell 5.1** and
 the Windows SecureBoot module on Windows 10 or 11. Windows 7 lacks these
 firmware cmdlets. In normal User Mode this needs a separate
 KEK already enrolled in firmware and accessible for signing through
-`Cert:\CurrentUser\My` with the Windows SDK **Signing Tools for Desktop Apps**
-for the detached update signature. An OEM PC usually has no such
-private key available to you. Keep private KEKs on their managed signing devices.
+`Cert:\CurrentUser\My`. An OEM PC usually has no such private key available
+to you. Keep private KEKs on their managed signing devices.
+
+Only the confirmed KEK update needs SignTool for a detached signature.
+The script prefers the installed Windows SDK **Signing Tools for Desktop Apps**.
+If missing, it downloads x64 SignTool from Microsoft's symbol server, checks
+its pinned SHA-256 before execution, then removes the temporary copy.
+Install the SDK signing tools beforehand for offline use. Signing the EFI
+and using shim/MOK never trigger this download.
 
 ```powershell
 $kek = 'REPLACE_WITH_EXISTING_KEK_THUMBPRINT'
@@ -179,6 +185,7 @@ separate checks.
 The [WinPE 3.1 MOK test](../tests/pe31_mok/README.md) installs WinPE on
 NTFS with a FAT32 EFI System Partition. It runs the PowerShell 2.0 installer,
 approves the new MOK in the VM and checks that OVMF boots through shim on
-restart and cold start. This separate local test needs an English x64 WES7
-SP1 IBW DVD. The winpe31 workflow option continues to test the boot image
+restart and cold start. It downloads the English x64 WES7 SP1 IBW evaluation
+from Microsoft unless you supply a local DVD directory. The winpe31
+workflow option continues to test the boot image
 with preconfigured trust.

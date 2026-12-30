@@ -9,16 +9,16 @@ firmware to check persistence.
 
 ## Run from the repository root
 
-Use an unsigned X64 build and a mounted or extracted **English x64 Windows
-Embedded Standard 7 SP1 Image Builder Wizard DVD**. Its root must contain
-the DS/Packages directory and sources/install.wim. Set DVD to that root.
-Keep Microsoft media, generated images and test keys outside the repository.
+Use an unsigned X64 build. Keep Microsoft media, generated images and
+test keys outside the repository. By default the launcher downloads the
+[English x64 Windows Embedded Standard 7 SP1 Image Builder Wizard evaluation](https://www.microsoft.com/en-us/download/details.aspx?id=11887)
+from Microsoft for the guest PowerShell runtime.
 
 Install the [WinPE builder dependencies](../../README.md#optional-windows-pe-31-boot-test)
 including ms-delta. On Debian or Ubuntu the additional packages are
 
 ~~~sh
-sudo apt install openssl sbsigntool curl dpkg mtools cabextract wimtools \
+sudo apt install unrar openssl sbsigntool curl dpkg mtools cabextract wimtools \
   ovmf qemu-system-x86 python3-virt-firmware python3-hivex gcc-mingw-w64-x86-64
 ~~~
 
@@ -28,9 +28,24 @@ containing OVMF_CODE_4M.secboot.fd and OVMF_VARS_4M.ms.fd. Set CC_WIN64
 to override x86_64-w64-mingw32-gcc. The compiler needs the wimgapi import library.
 
 ~~~sh
-DVD=/mnt/wes7-sp1-x64
 EFI=../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi
 lab=$(mktemp -d)/pe31-mok
+bash tests/smoke_pe31_mok.sh "$EFI" "$lab"
+DVD="$lab/wes7"
+~~~
+
+The downloader checks all seven archive parts (3.1 GB total) against pinned
+SHA-256 digests before calling unrar. It streams and verifies the ISO without
+running the self-extractor or mounting the DVD. It keeps only five CABs and
+sources/install.wim under "$lab/wes7" and removes the temporary archives.
+Use the multi-volume unrar from Debian non-free or Ubuntu multiverse.
+
+To skip that download and the unrar dependency, pass a mounted or extracted
+English x64 WES7 SP1 IBW DVD directory, or a previous run's wes7 directory.
+It must contain DS/Packages and sources/install.wim.
+
+~~~sh
+DVD=/mnt/wes7-sp1-x64
 bash tests/smoke_pe31_mok.sh "$EFI" "$DVD" "$lab"
 ~~~
 

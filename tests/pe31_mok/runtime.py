@@ -69,16 +69,19 @@ def destinations():
                 yield folder / name
 
 
+def package_path(name):
+    if name == "lang":
+        return ("LanguagePack/amd64~microsoft-windows-embedded-languagepack-package"
+                "~en-us~~~6.1.7601.17514~1.0/lp.cab")
+    return f"FeaturePack/amd64~winemb-{name}~~~~6.1.7601.17514~1.0/winemb-{name}.cab"
+
+
 def build(dvd, output):
     packages = dvd / "DS/Packages"
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         cabs = Path(tmp)
         for name, expected in PACKAGES.items():
-            if name == "lang":
-                cab = packages / ("LanguagePack/amd64~microsoft-windows-embedded-languagepack-package"
-                                  "~en-us~~~6.1.7601.17514~1.0/lp.cab")
-            else:
-                cab = packages / f"FeaturePack/amd64~winemb-{name}~~~~6.1.7601.17514~1.0/winemb-{name}.cab"
+            cab = packages / package_path(name)
             if sha256(cab.read_bytes()).hexdigest() != expected:
                 raise ValueError(f"Unexpected WES7 SP1 package: {cab}")
             subprocess.run(["cabextract", "-q", "-d", cabs / name, cab], check=True)

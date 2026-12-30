@@ -185,6 +185,25 @@ try {
     & $install -Confirm:$false
     if ($state.Writes -ne 1 -or !(& $install -CheckOnly)) { throw 'Expected one authenticated append' }
 
+    # Exercise the symbol-server fallback even on a runner with the SDK.
+    # Set-SecureBootUEFI above verifies the real detached signature and signer.
+    & {
+        function No-SdkSignTool { return $null }
+        Set-Alias -Scope Local -Name Find-SdkSignTool -Value No-SdkSignTool
+        $state.Db = [byte[]]$old
+        $state.Writes = 0
+        & {
+            function Bad-SignToolDownload { return ,([byte[]]@(1, 2, 3)) }
+            Set-Alias -Scope Local -Name Get-SignToolDownload -Value Bad-SignToolDownload
+            & $install -KekThumbprint $state.Thumbprint -WhatIf
+            Expect-Failure 'Unexpected SignTool SHA256' { & $install -KekThumbprint $state.Thumbprint -Confirm:$false }
+            if ($state.Writes) { throw 'Invalid SignTool download allowed a firmware write' }
+        }
+        & $install -KekThumbprint $state.Thumbprint -Confirm:$false
+        if ($state.Writes -ne 1 -or !(& $install -CheckOnly)) { throw 'Downloaded SignTool failed' }
+        Write-Host 'Verified the detached KEK signature from the downloaded SignTool.'
+    }
+
     $state.Mode = 1
     $state.Db = [byte[]]@(0, 1)
     Expect-Failure 'Truncated' { & $install -Confirm:$false }
