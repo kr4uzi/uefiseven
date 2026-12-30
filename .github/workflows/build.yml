@@ -2,6 +2,11 @@ name: Build UefiSeven
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      winpe31:
+        description: 'Boot WinPE 3.1 with Secure Boot (downloads about 559 MiB from Microsoft)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -85,7 +90,7 @@ jobs:
   secure-boot:
     needs: signing
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.winpe31 && 30 || 10 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -94,7 +99,7 @@ jobs:
         with:
           name: disposable-secure-boot-test
           path: test-images
-      - name: Trust the Windows signature in OVMF and reject an unsigned child
+      - name: Reject the unenrolled signer, then trust it and reject an unsigned child
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86 python3-virt-firmware sbsigntool
@@ -122,3 +127,11 @@ jobs:
           bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
             test-images/UefiSeven.cer test-images/UefiSeven.efi shim \
             test-images/pending.json
+      - name: Test the KB5073695 boot manager and boot WinPE through db and shim
+        if: inputs.winpe31
+        run: |
+          sudo apt-get install -y --no-install-recommends cabextract wimtools
+          rustup toolchain install 1.99.0 --profile minimal
+          cargo +1.99.0 install ms-delta --version 0.1.0 --locked --features cli
+          python3 tests/create_pe31.py test-images/UefiSeven.signed.efi pe31.img
+          bash tests/smoke_pe31.sh pe31.img test-images/UefiSeven.cer shim

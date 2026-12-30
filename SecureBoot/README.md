@@ -127,3 +127,36 @@ boot path, then remove only this certificate from db through firmware setup.
 
 See Microsoft's [Secure Boot variable commands](https://learn.microsoft.com/powershell/module/secureboot/set-securebootuefi)
 and [restart options](https://learn.microsoft.com/windows-server/administration/windows-commands/shutdown).
+
+## Test Secure Boot in a disposable VM
+
+Each PR build checks that OVMF rejects the signed application before its
+certificate is enrolled. It then checks that the trusted application still
+rejects an unsigned child, both through firmware db and through shim with
+a pre-enrolled MOK. These checks need no Windows media.
+
+For a full boot, select **winpe31** when manually running **Build UefiSeven**
+or use the commands below on Linux. Start with the signed X64 image and
+its public DER certificate. Install the [WinPE builder dependencies](../README.md#optional-windows-pe-31-boot-test)
+plus `ovmf`, `qemu-system-x86`, `python3-virt-firmware`, `sbsigntool`,
+`openssl`, `curl` and `dpkg`. The first build downloads about 559 MiB from
+Microsoft. Run the shim download only if you have not already prepared it.
+
+```sh
+bash SecureBoot/get-shim.sh
+python3 tests/create_pe31.py UefiSeven.signed.efi pe31.img
+bash tests/smoke_pe31.sh pe31.img UefiSeven.cer shim
+```
+
+The test uses fresh disk and firmware copies for three boots with Secure
+Boot enabled. Set `OVMF_DIR` to use 4 MiB OVMF images outside `/usr/share/OVMF`.
+
+- With only the UefiSeven signer in db, loading the signed KB5073695 boot manager must fail with a security error.
+- With the signer added to OVMF's Microsoft store, UefiSeven must start the sibling Windows boot manager.
+- With the signer in MOK only, shim must start UefiSeven from its dedicated directory and UefiSeven must load `\EFI\Microsoft\Boot\bootmgfw.efi`.
+
+Both successful paths require the loader log and a zero exit code from
+`wpeinit` on COM1. This checks Windows startup even if the screen stays
+on the boot logo. The test never writes host firmware variables or uploads
+the Windows media. Physical MOK approval and visible graphics still need
+separate checks.

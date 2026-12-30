@@ -24,16 +24,30 @@ fi
 sed -e 's/^skiperrors=0/skiperrors=1/' -e 's/^logfile=0/logfile=1/' \
     "$(dirname "$0")/../UefiSeven.ini" > "$tmp/UefiSeven.ini"
 mcopy -i "$disk" "$tmp/UefiSeven.ini" "$dir/"
-code=/usr/share/OVMF/OVMF_CODE_4M.fd
+ovmf=${OVMF_DIR:-/usr/share/OVMF}
+code="$ovmf/OVMF_CODE_4M.fd"
 machine="${2:-q35}"
 extra=()
 expected='Not Found'
+
+run_vm() {
+    local status=0
+    timeout --kill-after=5 25 qemu-system-x86_64 \
+        -machine "$machine,accel=tcg" "${extra[@]}" -m 512 -nodefaults -no-reboot -nic none \
+        -display none -serial "file:$tmp/serial" -device VGA \
+        -drive if=pflash,format=raw,readonly=on,file="$code" \
+        -drive "if=pflash,format=raw,file=$tmp/vars.fd" \
+        -drive "if=virtio,format=raw,file=$disk" || status=$?
+    # The firmware falls back to its menu after the expected load failure.
+    if [[ $status != 124 && $status != 0 ]]; then exit "$status"; fi
+}
+
 if [[ $# -ge 4 ]]; then
     # Trust only a disposable test certificate in addition to OVMF's defaults.
     # The unsigned second application must be rejected by LoadImage.
-    code=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+    code="$ovmf/OVMF_CODE_4M.secboot.fd"
     machine=q35,smm=on
-    extra=(-global driver=cfi.pflash01,property=secure,value=on)
+    extra=(-global 'driver=cfi.pflash01,property=secure,value=on')
     openssl x509 -inform DER -in "$3" -out "$tmp/db.pem"
     sbverify --cert "$tmp/db.pem" "$image"
     guid=8fa591c4-dc67-4d6f-8fb3-39dddec3a259
@@ -49,33 +63,37 @@ if [[ $# -ge 4 ]]; then
         trust=(--add-db "$guid" "$tmp/db.pem")
         mcopy -i "$disk" "$4" "$dir/BOOTX64.ORIGINAL.EFI"
     fi
-    base=/usr/share/OVMF/OVMF_VARS_4M.ms.fd
+    base="$ovmf/OVMF_VARS_4M.ms.fd"
+    if [[ $# == 4 ]]; then
+        # Boot the exact same signed disk before adding its signer to db.
+        # A timeout or an internal shell failure does not prove enforcement.
+        virt-fw-vars -i "$base" -o "$tmp/vars.fd" --secure-boot
+        run_vm
+        if ! grep -aiE 'failed to load Boot[0-9a-f]{4} .* from PciRoot.*: (Access Denied|Security Violation)' "$tmp/serial" ||
+           mdir -i "$disk" "$dir/UefiSeven.log" >/dev/null 2>&1; then
+            tail -c 2000 "$tmp/serial"
+            echo 'Expected firmware to reject the unenrolled signer' >&2
+            exit 1
+        fi
+    fi
     if [[ -n "${SHIM_TEST_CA:-}" && $# == 5 ]]; then
         # Start from an empty test store. Use a disposable platform owner
         # and the 2023 third-party CA as the only Microsoft trust anchor.
-        base=/usr/share/OVMF/OVMF_VARS_4M.fd
+        base="$ovmf/OVMF_VARS_4M.fd"
         trust+=(--enroll-generate "UefiSeven CI" --no-microsoft --add-db "$guid" "$SHIM_TEST_CA")
     fi
     virt-fw-vars -i "$base" -o "$tmp/vars.fd" \
         "${trust[@]}" --secure-boot
     expected='(Security Violation|Access Denied)'
 else
-    cp /usr/share/OVMF/OVMF_VARS_4M.fd "$tmp/vars.fd"
+    cp "$ovmf/OVMF_VARS_4M.fd" "$tmp/vars.fd"
 fi
 # The second shim test starts with the actual request emitted on Windows.
 # Never send any keyboard input. Merely seeing a request must not grant trust.
 if [[ $# == 6 ]]; then
     virt-fw-vars -i "$tmp/vars.fd" --output-json "$tmp/before.json"
 fi
-status=0
-timeout --kill-after=5 25 qemu-system-x86_64 \
-    -machine "$machine,accel=tcg" "${extra[@]}" -m 512 -nodefaults -no-reboot -nic none \
-    -display none -serial "file:$tmp/serial" -device VGA \
-    -drive if=pflash,format=raw,readonly=on,file="$code" \
-    -drive "if=pflash,format=raw,file=$tmp/vars.fd" \
-    -drive "if=virtio,format=raw,file=$disk" || status=$?
-# The firmware falls back to its menu after the expected load failure.
-if [[ $status != 124 && $status != 0 ]]; then exit "$status"; fi
+run_vm
 if [[ $# == 6 ]]; then
     virt-fw-vars -i "$tmp/vars.fd" --output-json "$tmp/after.json"
     tail -c 1200 "$tmp/serial"
