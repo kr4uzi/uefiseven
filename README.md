@@ -24,13 +24,13 @@ Settings can be applied by placing UefiSeven.ini file in the directory containin
 Refer to the sample configuration file for available options.
 
 ## Build instructions
-    git clone https://git.mananet.net/manatails/uefiseven
-    (Copy or symlink UefiSevenPkg and IntelFrameworkPkg to the edk2 directory)
-    source ./edksetup.sh
-    make -C BaseTools/
-    ./MdeModulePkg/Application/UefiSeven/Int10hHandler.sh ; Regenerate Int10h assembly. Optional
-    build -a X64 -t GCC49 -b RELEASE -p UefiSevenPkg/UefiSevenPkg.dsc --conf=UefiSevenPkg/Conf
-    
+
+Follow [the Linux build instructions](build_uefiseven.txt) with the pinned EDK II tree.
+Use X64 for Windows 7 x64. IA32 builds a 32-bit EFI application for testing
+with a matching loader on 32-bit firmware. Windows 7 x86 has no native UEFI
+loader. Building the shim for IA32 cannot boot an X64 Windows loader on
+32-bit firmware.
+
 ## Credits
 * Original VgaShim project
 * OVMF project

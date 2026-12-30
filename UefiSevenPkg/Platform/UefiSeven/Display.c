@@ -305,10 +305,7 @@ ForceVideoModeHack (
   )
 {
   EFI_STATUS    Status = EFI_DEVICE_ERROR;
-  UINT32        OrigHorizontalResolution;
-  UINT32        OrigVerticalResolution;
   UINT32        OrigPixelsPerScanLine;
-  UINT32        OrigFrameBufferSize;
   UINT32        NewHorizontalResolution;
   UINT32        NewVerticalResolution;
   UINT32        NewPixelsPerScanLine;
@@ -330,10 +327,7 @@ ForceVideoModeHack (
   }
 
   // Save old settings
-  OrigHorizontalResolution  = mDisplayInfo.GOP->Mode->Info->HorizontalResolution;
-  OrigVerticalResolution    = mDisplayInfo.GOP->Mode->Info->VerticalResolution;
   OrigPixelsPerScanLine     = mDisplayInfo.GOP->Mode->Info->PixelsPerScanLine;
-  OrigFrameBufferSize       = (UINT32)mDisplayInfo.GOP->Mode->FrameBufferSize;
 
   NewHorizontalResolution   = (UINT32)Width;
   NewVerticalResolution     = (UINT32)Height;
@@ -392,7 +386,7 @@ PrintVideoInfo (
   PrintDebug (L"  VerticalResolution = %u\n", mDisplayInfo.VerticalResolution);
   PrintDebug (L"  PixelFormat = %u\n", mDisplayInfo.PixelFormat);
   PrintDebug (L"  PixelsPerScanLine = %u\n", mDisplayInfo.PixelsPerScanLine);
-  PrintDebug (L"  FrameBufferBase = %x\n", mDisplayInfo.FrameBufferBase);
+  PrintDebug (L"  FrameBufferBase = %Lx\n", mDisplayInfo.FrameBufferBase);
   PrintDebug (L"  FrameBufferSize = %u\n", mDisplayInfo.FrameBufferSize);
 
   // Query available modes.
