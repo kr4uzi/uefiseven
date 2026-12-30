@@ -15,6 +15,7 @@
 
 #include "Display.h"
 #include "Util.h"
+#include <Protocol/EdidActive.h>
 
 
 /**
@@ -22,6 +23,42 @@
   Local method implementations.
   -----------------------------------------------------------------------------
 **/
+
+
+/** Snapshot the active physical mode. GOP owns both Mode and Info. **/
+BOOLEAN
+ReadGopMode (
+  IN EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop
+  )
+{
+  CONST EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE    *Mode;
+  CONST EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info;
+
+  // SetMode may replace either pointer, even on an unsuccessful switch.
+  ZeroMem (&mDisplayInfo, sizeof (mDisplayInfo));
+  mDisplayInfo.Initialized = TRUE;
+  if ((Gop == NULL) || (Gop->Mode == NULL)) {
+    return FALSE;
+  }
+
+  Mode = Gop->Mode;
+  if ((Mode->Info == NULL) || (Mode->SizeOfInfo < sizeof (*Info)) ||
+      (Mode->Mode >= Mode->MaxMode)) {
+    return FALSE;
+  }
+
+  Info = Mode->Info;
+  mDisplayInfo.GOP                   = Gop;
+  mDisplayInfo.Protocol              = GOP;
+  mDisplayInfo.AdapterFound          = TRUE;
+  mDisplayInfo.HorizontalResolution  = Info->HorizontalResolution;
+  mDisplayInfo.VerticalResolution    = Info->VerticalResolution;
+  mDisplayInfo.PixelFormat           = Info->PixelFormat;
+  mDisplayInfo.PixelsPerScanLine     = Info->PixelsPerScanLine;
+  mDisplayInfo.FrameBufferBase       = Mode->FrameBufferBase;
+  mDisplayInfo.FrameBufferSize       = Mode->FrameBufferSize;
+  return TRUE;
+}
 
 
 /**
@@ -57,24 +94,8 @@ InitializeDisplay (
   if (EFI_ERROR (Status)) {
     Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&mDisplayInfo.GOP);
   }
-  if (!EFI_ERROR (Status) && (mDisplayInfo.GOP != NULL) &&
-      (mDisplayInfo.GOP->Mode != NULL) && (mDisplayInfo.GOP->Mode->Info != NULL)) {
-    PrintDebug (L"Found a GOP display adapter\n");
-
-    mDisplayInfo.HorizontalResolution  = mDisplayInfo.GOP->Mode->Info->HorizontalResolution;
-    mDisplayInfo.VerticalResolution    = mDisplayInfo.GOP->Mode->Info->VerticalResolution;
-    mDisplayInfo.PixelFormat           = mDisplayInfo.GOP->Mode->Info->PixelFormat;
-    mDisplayInfo.PixelsPerScanLine     = mDisplayInfo.GOP->Mode->Info->PixelsPerScanLine;
-    mDisplayInfo.FrameBufferBase       = mDisplayInfo.GOP->Mode->FrameBufferBase;
-    // usually = PixelsPerScanLine * VerticalResolution * BytesPerPixel
-    // for MacBookAir7,2: 1536 * 900 * 4 = 5,529,600 bytes
-    mDisplayInfo.FrameBufferSize       = mDisplayInfo.GOP->Mode->FrameBufferSize;
-
-    mDisplayInfo.Protocol              = GOP;
-    mDisplayInfo.AdapterFound          = TRUE;
-    goto Exit;
-  } else {
-    PrintDebug (L"GOP display adapter not found\n");
+  if (!EFI_ERROR (Status) && ReadGopMode (mDisplayInfo.GOP)) {
+    return EFI_SUCCESS;
   }
 
   //
@@ -217,83 +238,98 @@ EnsureDisplayAvailable (
 }
 
 
-/**
-  Switch to a video mode with specified resolution.
+/** Validate both queried and active modes before using 16-bit VBE fields. **/
+STATIC
+BOOLEAN
+UsableLayout (
+  IN UINT32                     Width,
+  IN UINT32                     Height,
+  IN UINT32                     PixelsPerScanLine,
+  IN EFI_GRAPHICS_PIXEL_FORMAT  Format
+  )
+{
+  return (PixelsPerScanLine >= Width) && (PixelsPerScanLine <= MAX_UINT16 / 4) &&
+         (Height <= MAX_UINT16) &&
+         ((Format == PixelBlueGreenRedReserved8BitPerColor) ||
+          (Format == PixelRedGreenBlueReserved8BitPerColor));
+}
 
-  @param[in] Width      Desired screen width.
-  @param[in] Height     Desired screen height.
 
-  @retval EFI_SUCCESS   Successfully switched to a desired mode.
-  @retval other         Either no graphics adapter available,
-                        or the graphics adapter does not support mode switching,
-                        or the graphics adapter failed to switch modes.
-**/
+/** Try real modes, preferring an exact match. Keep a usable current
+    surface in preference to switching to an arbitrary larger mode. **/
 EFI_STATUS
 SwitchVideoMode (
   IN UINTN  Width,
   IN UINTN  Height
   )
 {
-  EFI_STATUS                              Status;
-  EFI_STATUS                              Result = EFI_UNSUPPORTED;
-  UINT32                                  MaxMode;
-  UINT32                                  i;
-  EFI_GRAPHICS_OUTPUT_MODE_INFORMATION    *ModeInfo;
-  UINTN                                   SizeOfInfo;
-  BOOLEAN                                 Match;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL          *Gop;
+  EFI_GRAPHICS_OUTPUT_MODE_INFORMATION  *Info;
+  EFI_STATUS                            Status;
+  EFI_STATUS                            Result;
+  UINTN                                 Size;
+  UINT32                                Index;
+  UINT32                                MaxMode;
+  UINTN                                 Pass;
+  BOOLEAN                               Match;
+  BOOLEAN                               Exact;
 
   if ((Width == 0) || (Height == 0)) {
     return EFI_INVALID_PARAMETER;
   }
-
-  if (EFI_ERROR (EnsureDisplayAvailable ())) {
-    PrintDebug (L"No display adapters found, unable to switch video mode.\n");
-    return EFI_DEVICE_ERROR;
-  }
-
-  if (mDisplayInfo.Protocol != GOP) {
-    PrintError (L"Video mode switching is not supported on UGA display adapters.\n");
+  if (EFI_ERROR (EnsureDisplayAvailable ()) || (mDisplayInfo.Protocol != GOP)) {
     return EFI_UNSUPPORTED;
   }
 
-  // Try to switch to a desired resolution
-  MaxMode = mDisplayInfo.GOP->Mode->MaxMode;
-  for (i = 0; i < MaxMode; i++) {
-    Status = mDisplayInfo.GOP->QueryMode (mDisplayInfo.GOP, i, &SizeOfInfo, &ModeInfo);
-    if (EFI_ERROR (Status) || (ModeInfo == NULL)) {
-      continue;
-    }
-    Match = (SizeOfInfo >= sizeof (*ModeInfo)) &&
-            (ModeInfo->HorizontalResolution == Width) &&
-            (ModeInfo->VerticalResolution == Height) &&
-            ((ModeInfo->PixelFormat == PixelBlueGreenRedReserved8BitPerColor) ||
-             (ModeInfo->PixelFormat == PixelRedGreenBlueReserved8BitPerColor));
-    FreePool (ModeInfo);
-    if (!Match) {
-      continue;
-    }
-
-    // Later successful queries must not mask a SetMode failure.
-    Result = mDisplayInfo.GOP->SetMode (mDisplayInfo.GOP, i);
-    if (!EFI_ERROR (Result)) {
-      PrintDebug (L"Set mode %u with desired %ux%u resolution.\n", i, Width, Height);
-      break;
-    }
-    PrintError (L"Failed to switch to mode %u (%r).\n", i, Result);
+  Gop = mDisplayInfo.GOP;
+  if (!ReadGopMode (Gop) || (Gop->QueryMode == NULL) || (Gop->SetMode == NULL)) {
+    return EFI_UNSUPPORTED;
+  }
+  if (CanDescribeVbeMode (Width, Height) && MatchCurrentResolution (Width, Height)) {
+    return EFI_SUCCESS;
   }
 
-  // Refresh mDisplayInfo
-  mDisplayInfo.HorizontalResolution  = mDisplayInfo.GOP->Mode->Info->HorizontalResolution;
-  mDisplayInfo.VerticalResolution    = mDisplayInfo.GOP->Mode->Info->VerticalResolution;
-  mDisplayInfo.PixelFormat           = mDisplayInfo.GOP->Mode->Info->PixelFormat;
-  mDisplayInfo.PixelsPerScanLine     = mDisplayInfo.GOP->Mode->Info->PixelsPerScanLine;
-  mDisplayInfo.FrameBufferBase       = mDisplayInfo.GOP->Mode->FrameBufferBase;
-  mDisplayInfo.FrameBufferSize       = mDisplayInfo.GOP->Mode->FrameBufferSize;
+  Result  = EFI_UNSUPPORTED;
+  MaxMode = Gop->Mode->MaxMode;
+  for (Pass = 0; Pass < 2; Pass++) {
+    if ((Pass != 0) && CanDescribeVbeMode (Width, Height)) {
+      break;
+    }
+    for (Index = 0; Index < MaxMode; Index++) {
+      Info = NULL;
+      Size = 0;
+      Status = Gop->QueryMode (Gop, Index, &Size, &Info);
+      if (EFI_ERROR (Status) || (Info == NULL)) {
+        continue;
+      }
+      Match = FALSE;
+      if (Size >= sizeof (*Info)) {
+        Exact = (Info->HorizontalResolution == Width) && (Info->VerticalResolution == Height);
+        Match = (Exact == (Pass == 0)) &&
+                (Info->HorizontalResolution >= Width) && (Info->VerticalResolution >= Height) &&
+                UsableLayout (Info->HorizontalResolution, Info->VerticalResolution,
+                              Info->PixelsPerScanLine, Info->PixelFormat);
+      }
+      FreePool (Info);
+      if (!Match) {
+        continue;
+      }
 
-  gST->ConOut->ClearScreen (gST->ConOut);
-
-  if (Result == EFI_UNSUPPORTED) {
-    PrintError (L"Resolution %ux%u not supported.\n", Width, Height);
+      // QueryMode cannot tell us the framebuffer address or its extent.
+      Result = Gop->SetMode (Gop, Index);
+      if (!ReadGopMode (Gop)) {
+        return EFI_DEVICE_ERROR;
+      }
+      if (EFI_ERROR (Result)) {
+        PrintDebug (L"Failed to switch to mode %u (%r).\n", Index, Result);
+        continue;
+      }
+      if (CanDescribeVbeMode (Width, Height) &&
+          ((Pass != 0) || MatchCurrentResolution (Width, Height))) {
+        return EFI_SUCCESS;
+      }
+      Result = EFI_UNSUPPORTED;
+    }
   }
 
   return Result;
@@ -311,12 +347,9 @@ CanDescribeVbeMode (
   UINT32 Bytes;
 
   if ((Width == 0) || (Height == 0) || (mDisplayInfo.Protocol != GOP) ||
-      ((mDisplayInfo.PixelFormat != PixelBlueGreenRedReserved8BitPerColor) &&
-       (mDisplayInfo.PixelFormat != PixelRedGreenBlueReserved8BitPerColor)) ||
       (mDisplayInfo.HorizontalResolution < Width) || (mDisplayInfo.VerticalResolution < Height) ||
-      (mDisplayInfo.PixelsPerScanLine < mDisplayInfo.HorizontalResolution) ||
-      (mDisplayInfo.PixelsPerScanLine > MAX_UINT16 / 4) ||
-      (mDisplayInfo.VerticalResolution > MAX_UINT16)) {
+      !UsableLayout (mDisplayInfo.HorizontalResolution, mDisplayInfo.VerticalResolution,
+                     mDisplayInfo.PixelsPerScanLine, mDisplayInfo.PixelFormat)) {
     return FALSE;
   }
 
@@ -329,33 +362,72 @@ CanDescribeVbeMode (
 }
 
 
+/** Try a single output. A failed SetMode can leave a valid larger surface. **/
+STATIC
+BOOLEAN
+TryVbeOutput (
+  IN EFI_HANDLE  Handle,
+  IN UINTN       Width,
+  IN UINTN       Height
+  )
+{
+  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
+  EFI_STATUS                    Status;
+
+  Gop = NULL;
+  Status = gBS->HandleProtocol (Handle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop);
+  if (EFI_ERROR (Status) || !ReadGopMode (Gop)) {
+    return FALSE;
+  }
+
+  SwitchVideoMode (Width, Height);
+  return CanDescribeVbeMode (Width, Height);
+}
+
+
+/** Prefer the console. A console splitter may be BLT-only, so also check
+    physical outputs, trying those with active EDID before the others. **/
 EFI_STATUS
-ForceVideoModeHack (
+PrepareVbeDisplay (
   IN UINTN  Width,
   IN UINTN  Height
   )
 {
-  if (EFI_ERROR (EnsureDisplayAvailable ()) || !CanDescribeVbeMode (Width, Height)) {
-    return EFI_UNSUPPORTED;
+  EFI_HANDLE                *Handles;
+  EFI_EDID_ACTIVE_PROTOCOL  *Edid;
+  EFI_STATUS                Status;
+  UINTN                     Count;
+  UINTN                     Index;
+  UINTN                     Pass;
+  BOOLEAN                   Active;
+
+  if ((Width == 0) || (Height == 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if ((gST->ConsoleOutHandle != NULL) && TryVbeOutput (gST->ConsoleOutHandle, Width, Height)) {
+    return EFI_SUCCESS;
   }
 
-  // Preserve the existing fallback only where the requested view fits.
-  // Multiplying a zero scanline length used to spin here forever.
-  mDisplayInfo.GOP->Mode->Info->HorizontalResolution = (UINT32)Width;
-  mDisplayInfo.GOP->Mode->Info->VerticalResolution   = (UINT32)Height;
-  mDisplayInfo.GOP->Mode->FrameBufferSize = mDisplayInfo.PixelsPerScanLine * Height * 4;
-
-  // Refresh mDisplayInfo
-  mDisplayInfo.HorizontalResolution  = mDisplayInfo.GOP->Mode->Info->HorizontalResolution;
-  mDisplayInfo.VerticalResolution    = mDisplayInfo.GOP->Mode->Info->VerticalResolution;
-  mDisplayInfo.PixelFormat           = mDisplayInfo.GOP->Mode->Info->PixelFormat;
-  mDisplayInfo.PixelsPerScanLine     = mDisplayInfo.GOP->Mode->Info->PixelsPerScanLine;
-  mDisplayInfo.FrameBufferBase       = mDisplayInfo.GOP->Mode->FrameBufferBase;
-  mDisplayInfo.FrameBufferSize       = mDisplayInfo.GOP->Mode->FrameBufferSize;
-
-  gST->ConOut->ClearScreen (gST->ConOut);
-
-  return EFI_SUCCESS;
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiGraphicsOutputProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  for (Pass = 0; Pass < 2; Pass++) {
+    for (Index = 0; Index < Count; Index++) {
+      if (Handles[Index] == gST->ConsoleOutHandle) {
+        continue;
+      }
+      Edid = NULL;
+      Status = gBS->HandleProtocol (Handles[Index], &gEfiEdidActiveProtocolGuid, (VOID **)&Edid);
+      Active = !EFI_ERROR (Status) && (Edid != NULL) && (Edid->SizeOfEdid >= 128) && (Edid->Edid != NULL);
+      if ((Active == (Pass == 0)) && TryVbeOutput (Handles[Index], Width, Height)) {
+        FreePool (Handles);
+        return EFI_SUCCESS;
+      }
+    }
+  }
+  FreePool (Handles);
+  return EFI_UNSUPPORTED;
 }
 
 
@@ -389,7 +461,7 @@ PrintVideoInfo (
   PrintDebug (L"  FrameBufferSize = %u\n", mDisplayInfo.FrameBufferSize);
 
   // Query available modes.
-  if (mDisplayInfo.Protocol == GOP) {
+  if ((mDisplayInfo.Protocol == GOP) && (mDisplayInfo.GOP->QueryMode != NULL)) {
     MaxMode = mDisplayInfo.GOP->Mode->MaxMode;
     PrintDebug (L"Available modes (MaxMode = %u):\n", MaxMode);
     for (i = 0; i < MaxMode; i++) {
@@ -404,11 +476,7 @@ PrintVideoInfo (
   }
 }
 
-/**
-  Prints important information about the currently running video
-  mode. Initializes adapters if they have not yet been detected.
-
-**/
+/** Compare the physical resolution with the requested VBE view. **/
 BOOLEAN
 MatchCurrentResolution (
   IN UINTN  Width,

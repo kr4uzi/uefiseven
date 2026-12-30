@@ -80,7 +80,8 @@ ShimVesaInformation (
     return EFI_NOT_FOUND;
   }
 
-  if (!CanDescribeVbeMode (1024, 768)) {
+  // Console activity since selection can have changed the physical surface.
+  if (!ReadGopMode (mDisplayInfo.GOP) || !CanDescribeVbeMode (1024, 768)) {
     return EFI_UNSUPPORTED;
   }
 
@@ -807,28 +808,20 @@ UefiMain (
   //
   // Windows 7 prefers a 1024x768 resolution.
   //
-  SwitchVideoMode (1024, 768);
+  Status = PrepareVbeDisplay (1024, 768);
+  if (EFI_ERROR (Status)) {
+    PrintError (L"No usable 1024x768 linear framebuffer for VBE (%r). Skipping the video shim.\n", Status);
+    goto Exit;
+  }
   if (mVerboseMode || mLogToFile) {
     PrintVideoInfo ();
   }
 
-  if (!CanDescribeVbeMode (1024, 768)) {
-    PrintError (L"No usable 1024x768 linear framebuffer for VBE. Skipping the video shim.\n");
-    goto Exit;
-  }
-
+  // Only the VBE table describes a smaller view. The firmware continues
+  // to own the physical resolution, scanline pitch and framebuffer size.
   if (!MatchCurrentResolution (1024, 768)) {
-    PrintError (L"Current display does not seem to support changing to 1024x768 resolution\n");
-    PrintError (L"which is the minimum requirement of Windows 7.\n");
-    PrintError (L"It is likely that Windows might fail to boot even with the handler installed.\n");
-    PrintError (L"Press Enter to try a new 'hack' that will force the display driver to work.\n");
-    PrintError (L"The display might be glitchy but it will be able to provide a workable screen.\n");
-    if (!mSkipErrors) {
-      WaitForEnter (FALSE);
-    }
-    if (EFI_ERROR (ForceVideoModeHack (1024, 768))) {
-      goto Exit;
-    }
+    PrintDebug (L"Using a centered 1024x768 VBE view on %ux%u GOP.\n",
+      mDisplayInfo.HorizontalResolution, mDisplayInfo.VerticalResolution);
   }
 
   //

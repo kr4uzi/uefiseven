@@ -10,6 +10,7 @@
 EFI_SYSTEM_TABLE *gST;
 EFI_GUID gEfiGraphicsOutputProtocolGuid;
 EFI_GUID gEfiUgaDrawProtocolGuid;
+EFI_GUID gEfiEdidActiveProtocolGuid;
 DISPLAY_INFO mDisplayInfo;
 EFI_GUID gEfiFileInfoGuid;
 EFI_GUID gEfiLoadedImageProtocolGuid;
@@ -209,7 +210,10 @@ static EFI_STATUS EFIAPI query_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, UINT32 mo
 }
 static EFI_STATUS EFIAPI set_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, UINT32 mode) {
   mode_changes++;
-  if (!EFI_ERROR(set_status)) gop->Mode->Info = &modes[mode];
+  if (!EFI_ERROR(set_status)) {
+    gop->Mode->Mode = mode;
+    gop->Mode->Info = &modes[mode];
+  }
   return set_status;
 }
 static EFI_STATUS EFIAPI clear_screen(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *console) {
@@ -218,7 +222,7 @@ static EFI_STATUS EFIAPI clear_screen(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *console) 
 
 static void test_video(void) {
   EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE active = {
-    .MaxMode = 2, .Info = &modes[1], .FrameBufferBase = 0x80000000, .FrameBufferSize = 1920 * 1080 * 4
+    .MaxMode = 2, .Mode = 1, .SizeOfInfo = sizeof(modes[1]), .Info = &modes[1], .FrameBufferBase = 0x80000000, .FrameBufferSize = 1920 * 1080 * 4
   };
   EFI_GRAPHICS_OUTPUT_PROTOCOL gop = { .Mode = &active, .QueryMode = query_mode, .SetMode = set_mode };
   EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL console = { .ClearScreen = clear_screen };
@@ -252,7 +256,7 @@ static void test_video(void) {
   assert(!CanDescribeVbeMode(1024, 768));
   mDisplayInfo.PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
   mDisplayInfo.PixelsPerScanLine = 0;
-  assert(ForceVideoModeHack(1024, 768) == EFI_UNSUPPORTED);
+  assert(!CanDescribeVbeMode(1024, 768));
   mDisplayInfo.PixelsPerScanLine = 16384;
   assert(!CanDescribeVbeMode(1024, 768));
   mDisplayInfo = (DISPLAY_INFO){0};
