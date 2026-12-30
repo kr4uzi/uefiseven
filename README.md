@@ -116,6 +116,10 @@ can also mean a serial port problem. Use the log to confirm which handler ran.
 With a locked VGA ROM and no INT 10h handler the display can stay on
 *Starting Windows* even after the marker appears.
 
+For that case, the optional [QEMU GOP console experiment](experiments/gop-console/README.md)
+displays the WinPE command prompt using a separate X64 build and a helper
+inside the test WIM. It does not change the standard video handler.
+
 A Secure Boot test additionally requires firmware that trusts both UefiSeven
 and the Microsoft loader. This loader uses Microsoft Windows Production PCA
 2011. Check the VM's trust and revocation databases separately.

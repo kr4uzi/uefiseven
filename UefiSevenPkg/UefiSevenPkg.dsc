@@ -3,6 +3,9 @@
 
 [Defines]
   PLATFORM_NAME           = UefiSevenPkg
+!ifdef UEFI7_PE_GOP
+  OUTPUT_DIRECTORY        = Build/WinPeGop
+!endif
   PLATFORM_GUID           = 86972B2A-2A21-492D-88CF-2906C3E273AF
   PLATFORM_VERSION        = 1.0
   SUPPORTED_ARCHITECTURES = X64|IA32

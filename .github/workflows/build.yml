@@ -59,6 +59,11 @@ jobs:
           path: edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi
           if-no-files-found: error
           retention-days: 1
+      - name: Compile the optional WinPE console and exercise its simulated ACPI device
+        if: matrix.arch == 'X64'
+        run: |
+          sudo apt-get install -y --no-install-recommends acpica-tools gcc-mingw-w64-x86-64-posix
+          bash uefiseven/tests/test_gop.sh edk2
 
   signing:
     needs: build

@@ -29,6 +29,7 @@
   Display.c
   Filesystem.c
   Util.c
+  WinPeGop.c
 
 [Packages]
   IntelFrameworkPkg/IntelFrameworkPkg.dec
@@ -58,6 +59,8 @@
   gBcdWindowsBootmgrGuid
 
 [Protocols]
+  gEfiAcpiTableProtocolGuid             ## CONSUMES
+  gEfiPciIoProtocolGuid                 ## CONSUMES
   gEfiEdidActiveProtocolGuid            ## CONSUMES
   gEfiGraphicsOutputProtocolGuid        ## CONSUMES
   gEfiUgaDrawProtocolGuid               ## CONSUMES

@@ -19,6 +19,10 @@
 #include "Filesystem.h"
 #include "Int10hHandler.h"
 #include "Version.h"
+#ifdef UEFI7_PE_GOP
+#include "WinPeGop.h"
+#include <Guid/GlobalVariable.h>
+#endif
 
 
 /**
@@ -682,9 +686,18 @@ UefiMain (
   IN EFI_SYSTEM_TABLE   *SystemTable
   )
 {
+#ifdef UEFI7_PE_GOP
+  EFI_ACPI_TABLE_PROTOCOL *Acpi = NULL;
+  UINTN                   TableKey = 0;
+  BOOLEAN                 InstalledTable = FALSE;
+  EFI_GUID                Global = EFI_GLOBAL_VARIABLE;
+  UINT8                   SecureBoot;
+  UINTN                   Size = sizeof (SecureBoot);
+#else
   EFI_PHYSICAL_ADDRESS    Int10hHandlerAddress;
   IVT_ENTRY               *IvtInt10hHandlerEntry;
   IVT_ENTRY               NewInt10hHandlerEntry;
+#endif
   EFI_PHYSICAL_ADDRESS    IvtAddress;
   EFI_STATUS              Status;
   EFI_STATUS              IvtAllocationStatus;
@@ -817,6 +830,15 @@ UefiMain (
     PrintVideoInfo ();
   }
 
+#ifdef UEFI7_PE_GOP
+  Status = gST->RuntimeServices->GetVariable (L"SecureBoot", &Global, NULL, &Size, &SecureBoot);
+  if (!EFI_ERROR (Status) && (Size == sizeof (SecureBoot))) {
+    PrintDebug (L"SecureBoot=%u\n", (UINT32)SecureBoot);
+  }
+  Status = InstallWinPeGop (&Acpi, &TableKey);
+  InstalledTable = !EFI_ERROR (Status);
+  PrintDebug (L"WinPE GOP console SSDT: %r (INT 10h installation disabled)\n", Status);
+#else
   // Only the VBE table describes a smaller view. The firmware continues
   // to own the physical resolution, scanline pitch and framebuffer size.
   if (!MatchCurrentResolution (1024, 768)) {
@@ -912,6 +934,7 @@ UefiMain (
       WaitForEnter (FALSE);
     }
   }
+#endif
 
   Exit:
 
@@ -945,6 +968,11 @@ UefiMain (
   FreePool (LaunchPath);
 
   Cleanup:
+#ifdef UEFI7_PE_GOP
+  if (InstalledTable) {
+    Acpi->UninstallAcpiTable (Acpi, TableKey);
+  }
+#endif
   if (!EFI_ERROR (IvtAllocationStatus) && !InstalledHandler) {
     gBS->FreePages (IvtAddress, 1);
   }
