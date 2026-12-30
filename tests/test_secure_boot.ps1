@@ -43,7 +43,18 @@ function Set-SecureBootUEFI($Name, $Content, $Time, [switch]$AppendWrite, $Signe
         $payload = [IO.File]::ReadAllBytes(($SignedFilePath -replace '\.p7$', ''))
         $info = [Security.Cryptography.Pkcs.ContentInfo]::new($payload)
         $cms = [Security.Cryptography.Pkcs.SignedCms]::new($info, $true)
-        $cms.Decode([IO.File]::ReadAllBytes($SignedFilePath))
+        # SignTool /p7ce DetachedSignedData emits the bare SignedData required
+        # for db updates. Only the .NET test verifier needs a CMS ContentInfo
+        # envelope (signedData OID 1.2.840.113549.1.7.2 and explicit tag 0).
+        $raw = [IO.File]::ReadAllBytes($SignedFilePath)
+        $n = $raw.Length
+        if ($n -lt 256 -or $n -gt 65520) { throw 'Unexpected test signature size' }
+        $header = [byte[]]@(
+            0x30, 0x82, (($n + 15) -shr 8), (($n + 15) -band 255),
+            0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02,
+            0xa0, 0x82, ($n -shr 8), ($n -band 255)
+        )
+        $cms.Decode([byte[]]($header + $raw))
         $cms.CheckSignature($true)
         if ($cms.SignerInfos[0].Certificate.Thumbprint -ne $state.Thumbprint) { throw 'Wrong KEK' }
     } elseif ($SignedFilePath) { throw 'Unexpected KEK signature' }
