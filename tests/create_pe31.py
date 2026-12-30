@@ -2,6 +2,7 @@
 """Create a disposable x64 UEFI WinPE 3.1 disk for testing UefiSeven."""
 import argparse
 import hashlib
+from http.client import IncompleteRead
 import os
 import shutil
 import struct
@@ -46,19 +47,30 @@ def fetch(cache, name, url, size, digest, offset=None):
     print(f"Downloading {name} from Microsoft", flush=True)
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         part = Path(tmp) / name
-        with urllib.request.urlopen(request, timeout=120) as response, part.open("wb") as f:
-            if offset is not None and (response.status != 206 or
-                                      response.headers.get("Content-Range") != f"bytes {span}/{ISO_SIZE}"):
-                raise ValueError(f"{name}: expected AIK byte range {span}")
-            if offset is None and response.status != 200:
-                raise ValueError(f"{name}: expected the complete file")
-            while block := response.read(1024 * 1024):
-                if f.tell() + len(block) > size:
-                    raise ValueError(f"{name}: oversized response")
-                f.write(block)
+        # A large transfer can end at EOF without urllib reporting an error.
+        # Retry interrupted downloads only. Never accept partial files or retry a bad digest.
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(request, timeout=120) as response, part.open("wb") as f:
+                    if offset is not None and (response.status != 206 or
+                                              response.headers.get("Content-Range") != f"bytes {span}/{ISO_SIZE}"):
+                        raise ValueError(f"{name}: expected AIK byte range {span}")
+                    if offset is None and response.status != 200:
+                        raise ValueError(f"{name}: expected the complete file")
+                    while block := response.read(1024 * 1024):
+                        if f.tell() + len(block) > size:
+                            raise ValueError(f"{name}: oversized response")
+                        f.write(block)
+                if part.stat().st_size != size:
+                    raise EOFError(f"{name}: received {part.stat().st_size} of {size} bytes")
+                break
+            except (EOFError, IncompleteRead, ConnectionError, TimeoutError) as error:
+                if attempt == 2:
+                    raise
+                print(f"Retrying {name} after interrupted download ({error})", flush=True)
         with part.open("rb") as f:
-            if part.stat().st_size != size or hashlib.file_digest(f, "sha256").hexdigest() != digest:
-                raise ValueError(f"{name}: size or SHA-256 mismatch")
+            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+                raise ValueError(f"{name}: SHA-256 mismatch")
         part.replace(path)
     return path
 
