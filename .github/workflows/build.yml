@@ -102,9 +102,14 @@ jobs:
       - name: Reject the unenrolled signer, then trust it and reject an unsigned child
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86 python3-virt-firmware sbsigntool
+          sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86 python3-virt-firmware openssl sbsigntool
           bash tests/smoke_ovmf.sh test-images/UefiSeven.signed.efi q35 \
             test-images/UefiSeven.cer test-images/UefiSeven.efi
+      - name: Sign on Ubuntu with a disposable key and check enforcement in OVMF
+        run: |
+          bash tests/sign_efi.sh test-images/UefiSeven.efi linux-test
+          bash tests/smoke_ovmf.sh linux-test/UefiSeven.signed.efi q35 \
+            linux-test/UefiSeven.cer test-images/UefiSeven.efi
       - name: Boot Debian shim with a disposable MOK and reject an unsigned child
         run: |
           bash SecureBoot/get-shim.sh

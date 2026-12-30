@@ -135,17 +135,28 @@ certificate is enrolled. It then checks that the trusted application still
 rejects an unsigned child, both through firmware db and through shim with
 a pre-enrolled MOK. These checks need no Windows media.
 
-For a full boot, select **winpe31** when manually running **Build UefiSeven**
-or use the commands below on Linux. Start with the signed X64 image and
-its public DER certificate. Install the [WinPE builder dependencies](../README.md#optional-windows-pe-31-boot-test)
-plus `ovmf`, `qemu-system-x86`, `python3-virt-firmware`, `sbsigntool`,
-`openssl`, `curl` and `dpkg`. The first build downloads about 559 MiB from
-Microsoft. Run the shim download only if you have not already prepared it.
+CI tests the Windows signature and a separate disposable Ubuntu signature.
+To reproduce the Ubuntu test with an unsigned X64 build, use a new output
+directory. The helper creates a two-day certificate, verifies the signed
+image with `sbverify` and deletes the private key on exit. Keep this test
+certificate out of real firmware and MOK databases.
+
+```sh
+sudo apt install openssl sbsigntool mtools ovmf qemu-system-x86 python3-virt-firmware
+bash tests/sign_efi.sh UefiSeven.efi linux-test
+bash tests/smoke_ovmf.sh linux-test/UefiSeven.signed.efi q35 linux-test/UefiSeven.cer UefiSeven.efi
+```
+
+For a full boot, select **winpe31** when manually running **Build UefiSeven**.
+The workflow uses the Windows-signed test artifact. To run the same check
+locally with the disposable Ubuntu signature, install the [WinPE builder dependencies](../README.md#optional-windows-pe-31-boot-test)
+plus `curl` and `dpkg`. The first build downloads about 559 MiB from Microsoft.
+Run the shim download only if you have not already prepared it.
 
 ```sh
 bash SecureBoot/get-shim.sh
-python3 tests/create_pe31.py UefiSeven.signed.efi pe31.img
-bash tests/smoke_pe31.sh pe31.img UefiSeven.cer shim
+python3 tests/create_pe31.py linux-test/UefiSeven.signed.efi pe31.img
+bash tests/smoke_pe31.sh pe31.img linux-test/UefiSeven.cer shim
 ```
 
 The test uses fresh disk and firmware copies for three boots with Secure
