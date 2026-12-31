@@ -7,13 +7,18 @@
 #include <Guid/Acpi.h>
 #include "Display.h"
 #include "WinPeGop.h"
+#include "Util.h"
 #include <Protocol/PciIo.h>
 #include "u7gop.hex"
 
-#define GOP_WIDTH          1024U
-#define GOP_HEIGHT         768U
-#define GOP_BYTES          (GOP_WIDTH * GOP_HEIGHT * 4U)
 #define FB_TEMPLATE_BASE   0xBAD0FD0000000000ULL
+#define FB_TEMPLATE_BYTES  0x300000U
+// The geometry buffer is also returned to WMI clients to identify the ABI.
+STATIC CONST UINT8 GeometryTemplate[] = {
+  'U', '7', 'F', 'B', 'v', '2', 0, 0,
+  0xAA, 0xAA, 0xAA, 0xAA, 0xBB, 0xBB, 0xBB, 0xBB,
+  0xCC, 0xCC, 0xCC, 0xCC, 0xDD, 0xDD, 0xDD, 0xDD
+};
 
 // Use host physical ranges reported by PCI I/O, independent of BAR number,
 // PCI ID, and address width. Only an enabled display controller may own
@@ -21,7 +26,8 @@
 STATIC
 BOOLEAN
 HasFrameBufferBar (
-  IN EFI_PHYSICAL_ADDRESS Base
+  IN EFI_PHYSICAL_ADDRESS Base,
+  IN UINT32 Bytes
   )
 {
   EFI_HANDLE                         *Handles;
@@ -53,11 +59,11 @@ HasFrameBufferBar (
       if ((Range->Desc == ACPI_ADDRESS_SPACE_DESCRIPTOR) &&
           (Range->Len == sizeof (*Range) - 3) &&
           (Range->ResType == ACPI_ADDRESS_SPACE_TYPE_MEM) &&
-          (Range->AddrLen >= GOP_BYTES) &&
+          (Range->AddrLen >= Bytes) &&
           (Range->AddrRangeMin <= MAX_UINT64 - (Range->AddrLen - 1)) &&
           (Base >= Range->AddrRangeMin)) {
         Offset = Base - Range->AddrRangeMin;
-        if (Offset <= Range->AddrLen - GOP_BYTES) {
+        if (Offset <= Range->AddrLen - Bytes) {
           Matches++;
         }
       }
@@ -138,77 +144,53 @@ Has64BitAml (
   return FALSE;
 }
 
+// Preserve the mode already selected by the firmware. The WMI wire
+// format uses DWORD offsets and a GDI bitmap; reject sizes outside both
+// representable ranges before multiplying. Both standard 32-bit GOP
+// channel orders are supported, including stride padding.
 STATIC
-BOOLEAN
-CanMapCurrentMode (
+UINT32
+CurrentSurfaceBytes (
   VOID
   )
 {
-  return (mDisplayInfo.Protocol == GOP) &&
-         (mDisplayInfo.HorizontalResolution == GOP_WIDTH) &&
-         (mDisplayInfo.VerticalResolution == GOP_HEIGHT) &&
-         (mDisplayInfo.PixelsPerScanLine == GOP_WIDTH) &&
-         (mDisplayInfo.PixelFormat == PixelBlueGreenRedReserved8BitPerColor) &&
-         (mDisplayInfo.FrameBufferSize >= GOP_BYTES) &&
-         (mDisplayInfo.FrameBufferBase != 0) &&
-         ((mDisplayInfo.FrameBufferBase & 4095) == 0) &&
-         (mDisplayInfo.FrameBufferBase <= MAX_UINT64 - (GOP_BYTES - 1)) &&
-         ((mDisplayInfo.FrameBufferBase <= MAX_UINT32 - (GOP_BYTES - 1)) || Has64BitAml ()) &&
-         HasFrameBufferBar (mDisplayInfo.FrameBufferBase);
+  UINT32 Stride;
+  UINT32 Bytes;
+
+  if ((mDisplayInfo.Protocol != GOP) ||
+      (mDisplayInfo.HorizontalResolution == 0) ||
+      (mDisplayInfo.VerticalResolution == 0) ||
+      (mDisplayInfo.PixelsPerScanLine < mDisplayInfo.HorizontalResolution) ||
+      (mDisplayInfo.PixelsPerScanLine > MAX_INT32 / 4) ||
+      ((mDisplayInfo.PixelFormat != PixelBlueGreenRedReserved8BitPerColor) &&
+       (mDisplayInfo.PixelFormat != PixelRedGreenBlueReserved8BitPerColor))) {
+    return 0;
+  }
+  Stride = mDisplayInfo.PixelsPerScanLine * 4;
+  if (mDisplayInfo.VerticalResolution > MAX_INT32 / Stride) {
+    return 0;
+  }
+  Bytes = Stride * mDisplayInfo.VerticalResolution;
+  if ((mDisplayInfo.FrameBufferSize < Bytes) ||
+      (mDisplayInfo.FrameBufferBase == 0) ||
+      ((mDisplayInfo.FrameBufferBase & 4095) != 0) ||
+      (mDisplayInfo.FrameBufferBase > MAX_UINT64 - (Bytes - 1)) ||
+      ((mDisplayInfo.FrameBufferBase > MAX_UINT32 - (Bytes - 1)) && !Has64BitAml ()) ||
+      !HasFrameBufferBar (mDisplayInfo.FrameBufferBase, Bytes)) {
+    return 0;
+  }
+  return Bytes;
 }
 
-// The helper still uses a fixed scanline ABI. Select this exact mode using
-// GOP, without the VBE path's 32-bit address check.
 STATIC
 BOOLEAN
 TryGop (
   IN EFI_HANDLE Handle
   )
 {
-  EFI_GRAPHICS_OUTPUT_PROTOCOL                  *Gop;
-  EFI_GRAPHICS_OUTPUT_MODE_INFORMATION         *Info;
-  UINT32                                       Index;
-  UINT32                                       MaxMode;
-  UINTN                                        Size;
-  BOOLEAN                                      Match;
-  EFI_STATUS                                   Status;
-
-  if (EFI_ERROR (gBS->HandleProtocol (Handle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop)) ||
-      !ReadGopMode (Gop)) {
-    return FALSE;
-  }
-  if (CanMapCurrentMode ()) {
-    return TRUE;
-  }
-  if ((Gop->QueryMode == NULL) || (Gop->SetMode == NULL)) {
-    return FALSE;
-  }
-  MaxMode = Gop->Mode->MaxMode;
-  for (Index = 0; Index < MaxMode; Index++) {
-    Info = NULL;
-    Size = 0;
-    Status = Gop->QueryMode (Gop, Index, &Size, &Info);
-    if (EFI_ERROR (Status) || (Info == NULL)) {
-      continue;
-    }
-    Match = (Size >= sizeof (*Info)) &&
-            (Info->HorizontalResolution == GOP_WIDTH) &&
-            (Info->VerticalResolution == GOP_HEIGHT) &&
-            (Info->PixelsPerScanLine == GOP_WIDTH) &&
-            (Info->PixelFormat == PixelBlueGreenRedReserved8BitPerColor);
-    FreePool (Info);
-    if (!Match) {
-      continue;
-    }
-    Status = Gop->SetMode (Gop, Index);
-    if (!ReadGopMode (Gop)) {
-      return FALSE;
-    }
-    if (!EFI_ERROR (Status) && CanMapCurrentMode ()) {
-      return TRUE;
-    }
-  }
-  return FALSE;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop;
+  return !EFI_ERROR (gBS->HandleProtocol (Handle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop)) &&
+         ReadGopMode (Gop) && (CurrentSurfaceBytes () != 0);
 }
 
 EFI_STATUS
@@ -238,6 +220,106 @@ PrepareWinPeGopDisplay (
   return Status;
 }
 
+// Protect a validated framebuffer through the boot-services handoff.
+// Windows Boot Manager may request a different GOP mode after the SSDT
+// has been installed. Reject that request; do not falsely report success.
+typedef struct {
+  EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL_SET_MODE Original;
+} GOP_LOCK;
+
+STATIC GOP_LOCK *mLocks;
+STATIC UINTN mLockCount;
+
+STATIC
+EFI_STATUS
+EFIAPI
+PreserveMode (
+  IN EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop,
+  IN UINT32 ModeNumber
+  )
+{
+  if ((Gop->Mode == NULL) || (ModeNumber != Gop->Mode->Mode)) {
+    PrintDebug (L"WinPE GOP: rejected boot-time mode switch to %u\n", ModeNumber);
+    return EFI_UNSUPPORTED;
+  }
+  // SetMode for the active mode must clear the visible screen.
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL Black = {0, 0, 0, 0};
+  if ((Gop->Blt == NULL) || (Gop->Mode->Info == NULL)) {
+    return EFI_UNSUPPORTED;
+  }
+  return Gop->Blt (Gop, &Black, EfiBltVideoFill, 0, 0, 0, 0,
+                   Gop->Mode->Info->HorizontalResolution,
+                   Gop->Mode->Info->VerticalResolution, 0);
+}
+
+VOID
+UnlockWinPeGopMode (
+  VOID
+  )
+{
+  for (UINTN Index = 0; Index < mLockCount; Index++) {
+    if (mLocks[Index].Gop->SetMode == PreserveMode) {
+      mLocks[Index].Gop->SetMode = mLocks[Index].Original;
+    }
+  }
+  if (mLocks != NULL) {
+    FreePool (mLocks);
+  }
+  mLocks = NULL;
+  mLockCount = 0;
+}
+
+EFI_STATUS
+LockWinPeGopMode (
+  VOID
+  )
+{
+  EFI_HANDLE *Handles;
+  UINTN Count;
+  EFI_STATUS Status;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop;
+  UINTN Index;
+  BOOLEAN Found = FALSE;
+
+  if (mLocks != NULL) {
+    return EFI_ALREADY_STARTED;
+  }
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiGraphicsOutputProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if ((Count == 0) || (Count > MAX_UINTN / sizeof (*mLocks))) {
+    FreePool (Handles);
+    return EFI_UNSUPPORTED;
+  }
+  mLocks = AllocatePool (Count * sizeof (*mLocks));
+  if (mLocks == NULL) {
+    FreePool (Handles);
+    return EFI_OUT_OF_RESOURCES;
+  }
+  for (Index = 0; Index < Count; Index++) {
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop)) ||
+        (Gop->Mode == NULL) || (Gop->Mode->FrameBufferBase != mDisplayInfo.FrameBufferBase) ||
+        (Gop->SetMode == NULL) || (Gop->SetMode == PreserveMode)) {
+      continue;
+    }
+    mLocks[mLockCount].Gop = Gop;
+    mLocks[mLockCount].Original = Gop->SetMode;
+    Gop->SetMode = PreserveMode;
+    mLockCount++;
+    if (Gop == mDisplayInfo.GOP) {
+      Found = TRUE;
+    }
+  }
+  FreePool (Handles);
+  if (!Found) {
+    UnlockWinPeGopMode ();
+    return EFI_UNSUPPORTED;
+  }
+  return EFI_SUCCESS;
+}
+
 EFI_STATUS
 InstallWinPeGop (
   OUT EFI_ACPI_TABLE_PROTOCOL  **Acpi,
@@ -248,11 +330,13 @@ InstallWinPeGop (
   UINTN       Offset;
   UINTN       Found;
   EFI_PHYSICAL_ADDRESS Base;
+  UINT32      Bytes;
+  UINTN       Geometry;
   UINT8       Table[sizeof (u7gop_aml_code)];
   EFI_ACPI_DESCRIPTION_HEADER        *Header;
   EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR  *Range;
 
-  if (!ReadGopMode (mDisplayInfo.GOP) || !CanMapCurrentMode ()) {
+  if (!ReadGopMode (mDisplayInfo.GOP) || ((Bytes = CurrentSurfaceBytes ()) == 0)) {
     return EFI_UNSUPPORTED;
   }
   Base = mDisplayInfo.FrameBufferBase;
@@ -272,8 +356,8 @@ InstallWinPeGop (
         (ReadUnaligned16 (&Range->Len) == sizeof (*Range) - 3) &&
         (Range->ResType == ACPI_ADDRESS_SPACE_TYPE_MEM) &&
         (ReadUnaligned64 (&Range->AddrRangeMin) == FB_TEMPLATE_BASE) &&
-        (ReadUnaligned64 (&Range->AddrRangeMax) == FB_TEMPLATE_BASE + GOP_BYTES - 1) &&
-        (ReadUnaligned64 (&Range->AddrLen) == GOP_BYTES)) {
+        (ReadUnaligned64 (&Range->AddrRangeMax) == FB_TEMPLATE_BASE + FB_TEMPLATE_BYTES - 1) &&
+        (ReadUnaligned64 (&Range->AddrLen) == FB_TEMPLATE_BYTES)) {
       if (Found != 0) {
         return EFI_COMPROMISED_DATA;
       }
@@ -285,7 +369,27 @@ InstallWinPeGop (
   }
   Range = (EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR *)&Table[Found];
   WriteUnaligned64 (&Range->AddrRangeMin, Base);
-  WriteUnaligned64 (&Range->AddrRangeMax, Base + GOP_BYTES - 1);
+  WriteUnaligned64 (&Range->AddrRangeMax, Base + Bytes - 1);
+  WriteUnaligned64 (&Range->AddrLen, Bytes);
+
+  // Patch the unique, versioned geometry buffer in the same table.
+  Geometry = 0;
+  for (Offset = sizeof (EFI_ACPI_DESCRIPTION_HEADER);
+       Offset + sizeof (GeometryTemplate) <= sizeof (Table); Offset++) {
+    if (CompareMem (&Table[Offset], GeometryTemplate, sizeof (GeometryTemplate)) == 0) {
+      if (Geometry != 0) {
+        return EFI_COMPROMISED_DATA;
+      }
+      Geometry = Offset;
+    }
+  }
+  if (Geometry == 0) {
+    return EFI_COMPROMISED_DATA;
+  }
+  WriteUnaligned32 ((UINT32 *)&Table[Geometry + 8], mDisplayInfo.HorizontalResolution);
+  WriteUnaligned32 ((UINT32 *)&Table[Geometry + 12], mDisplayInfo.VerticalResolution);
+  WriteUnaligned32 ((UINT32 *)&Table[Geometry + 16], mDisplayInfo.PixelsPerScanLine);
+  WriteUnaligned32 ((UINT32 *)&Table[Geometry + 20], mDisplayInfo.PixelFormat);
   Header = (EFI_ACPI_DESCRIPTION_HEADER *)Table;
   Header->Checksum = 0;
   Header->Checksum = CalculateCheckSum8 (Table, sizeof (Table));

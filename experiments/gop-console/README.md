@@ -11,26 +11,35 @@ can draw the console and other windows after Windows takes over the machine.
 
 ## How the display survives handoff
 
-1. UefiSeven selects a 1024×768 GOP mode. It accepts a page-aligned, 32-bit
-   BGR surface with 4096 bytes per scanline. The entire surface must fall
-   inside one enabled display controller's firmware-assigned memory BAR;
-   the framebuffer can start at an offset within any BAR, below or above
-   4 GiB. UefiSeven does not modify PCI resource assignments. A surface
-   extending above 4 GiB requires DSDT revision 2 or higher, because the
-   DSDT determines the AML interpreter's integer width (ACPI §5.2.11).
-   UefiSeven refuses a mapping without that guarantee.
-2. UefiSeven publishes a small ACPI SSDT whose private QWordMemory
-   descriptor carries the complete 64-bit physical address. The descriptor
-   is not a second device resource claim (_CRS); PCI already owns the BAR.
-   It starts the Microsoft boot manager. It keeps the normal page-zero allocation, skips VGA ROM writes
-   and never installs an INT 10h vector. It makes no GOP calls after
-   `ExitBootServices`.
-3. WinPE's in-box WmiAcpi driver exposes the table's method. The only
-   request is a row number from 0 through 767 and 4096 bytes of pixels.
-   The method accepts no address, cannot read pixels back and rejects
-   other request sizes. See the [Microsoft ACPI WMI sample](https://github.com/microsoft/Windows-driver-samples/tree/main/wmi/wmiacpi).
+1. UefiSeven keeps the mode already selected by the firmware. It accepts
+   page-aligned linear RGB32 or BGR32 GOP surfaces of any representable
+   dimensions and stride (including padding), within GOP's framebuffer size
+   and one enabled display controller's firmware-assigned memory BAR.
+   It does not reassign BARs. A surface extending above 4 GiB requires
+   DSDT revision 2 or higher, because the DSDT determines the AML interpreter's
+   integer width (ACPI §5.2.11). Other pixel layouts (including BLT-only
+   and arbitrary bitmasks) are rejected rather than silently switching modes.
+2. UefiSeven publishes an ACPI SSDT whose private QWordMemory descriptor
+   carries the complete physical framebuffer range and whose versioned
+   buffer describes the width, height, stride and channel order. It is not
+   a second device resource claim (_CRS); PCI already owns the BAR.
+   Windows Boot Manager otherwise requests a 1024×768 mode during handoff.
+   The experimental build temporarily guards SetMode on GOP interfaces
+   using the selected framebuffer, rejecting changes with EFI_UNSUPPORTED
+   and clearing the surface on a request for the current mode. A failed
+   graphics-mode request can make early boot fall back to text. Original
+   interfaces are restored if the boot manager returns; no GOP services
+   are called after ExitBootServices. Page-zero allocation is unchanged,
+   VGA ROM writes are skipped and no INT 10h vector is installed.
+3. WinPE's in-box WmiAcpi driver exposes the table's versioned method.
+   The helper queries the geometry, then sends changed aligned 4 KiB
+   blocks, with bounded DWORD writes for a partial final block. All offsets
+   are checked against the validated surface; no physical address is
+   supplied by the caller and there is no pixel readback. Old fixed-resolution
+   requests are rejected. See the [Microsoft ACPI WMI sample](https://github.com/microsoft/Windows-driver-samples/tree/main/wmi/wmiacpi).
 4. After `wpeinit`, `startnet.cmd` launches `U7Console.exe` in the background.
-   It renders into an offscreen bitmap and sends changed scanlines.
+   It allocates its bitmap and transfer buffers dynamically, respects the
+   framebuffer stride and converts RGB/BGR channel order as necessary.
    Windows handles keyboard input, mouse movement and window focus.
 
 ## Choose a display mode
@@ -39,7 +48,9 @@ can draw the console and other windows after Windows takes over the machine.
   `ReadConsoleOutputW` and draws up to 80 columns and 32 rows in monochrome.
 - `--gop-desktop` starts the same helper with `--desktop` as a GUI process.
   It needs no console window or `CONOUT$` handle. In the test VM
-  it centers the 800×600 desktop on the 1024×768 surface. Windows reports
+  the Windows desktop remains 800×600. The helper centers it without
+  enlarging it when the GOP framebuffer is larger and scales it down to
+  fit a smaller framebuffer, preserving aspect ratio. Windows reports
   success for a screen `BitBlt` here, but the result contains almost no
   pixels. The helper collects up to 128 visible, non-minimized windows,
   asks each to repaint through `PrintWindow` in stacking order, and draws
@@ -55,7 +66,8 @@ There is no custom kernel driver, testsigning switch or change to `vga.sys`,
 `winload.efi` or `ntoskrnl.exe`.
 
 The method relies on the graphics address, mode and ownership staying
-fixed. It runs synchronously and the first full repaint takes several
+fixed after handoff. It preserves the physical framebuffer resolution, not
+the resolution exposed by Windows' own display driver. It runs synchronously and the first full repaint takes several
 seconds under emulation. Use the specified VM with one adapter, no
 hotplug and no additional display driver. Do not install this build on
 hardware or a general-purpose Windows installation. A display driver
@@ -74,7 +86,9 @@ Debian 13 OVMF 2025.02 and QEMU 10.0.13.
 
 Run from the repository root. The build test compiles the opt-in
 `UEFI7_PE_GOP=1` application, builds the helper and exercises the ACPI
-method in ACPICA's simulated memory. CI also launches paused QEMU guests
+method in ACPICA's simulated memory. Host tests cover the preserved active
+mode, geometry, padded strides, channel conversion, high-address mapping,
+mode guard rollback and out-of-range writes. CI also launches paused QEMU guests
 to verify that the non-VGA check rejects standard VGA alone and alongside
 the Bochs display. These checks need no Windows media.
 
@@ -102,7 +116,8 @@ Install `libhivex-bin` for `hivexsh` and reuse the desktop image above.
 
 ```sh
 python3 tests/smoke_gop.py "$out/desktop.img" "$out/signed/UefiSeven.cer" \
-    --no-vga --quietboot --notepad --screenshot "$out/notepad-no-vga.ppm"
+    --no-vga --quietboot --notepad --resolution 800x600 \
+    --screenshot "$out/notepad-no-vga.ppm"
 ```
 
 `--no-vga` selects `-vga none -device bochs-display,id=display0,romfile=`.
@@ -133,9 +148,15 @@ low address bits. None of the fixture changes is part of UefiSeven.
 ```sh
 PATH=/path/to/patched-qemu/build:$PATH python3 tests/smoke_gop.py \
     "$out/desktop.img" "$out/signed/UefiSeven.cer" \
-    --no-vga --high-framebuffer --quietboot --notepad \
+    --no-vga --high-framebuffer --quietboot --notepad --resolution 1920x1080 \
     --screenshot "$out/notepad-high.ppm"
 ```
+
+Use `--resolution WIDTHxHEIGHT` to set OVMF's preferred graphics mode
+in its private test variable store, before UefiSeven runs. For example,
+repeat with 1280x720. The test checks the firmware-reported mode and actual
+screenshot dimensions through the interactive checks (not just the
+configured preference). No production code depends on OVMF's variable.
 
 In addition to the desktop checks, this test verifies that no VGA
 adapter is present, the BAR is 64-bit and above 4 GiB, its address matches
@@ -155,7 +176,9 @@ python3 tests/smoke_gop.py "$out/pe.img" "$out/signed/UefiSeven.cer" \
     --screenshot "$out/console.ppm"
 ```
 
-The signing directory, disk and screenshot must be new. The test adds the
+Rebuild both the EFI application and the helper together when updating
+from the old fixed-resolution interface. The signing directory, disk and
+screenshot must be new. The test adds the
 disposable certificate only to a private copy of OVMF variables. Set
 `OVMF_DIR` if `OVMF_CODE_4M.secboot.fd` and `OVMF_VARS_4M.ms.fd` are outside
 `/usr/share/OVMF`. It uses a copy of the disk with networking off. QEMU

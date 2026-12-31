@@ -11,7 +11,7 @@
 #include "Display.h"
 #include "WinPeGop.h"
 
-#define BYTES (1024U * 768U * 4U)
+#define BYTES (800U * 600U * 4U)
 static EFI_SYSTEM_TABLE systemTable;
 static EFI_BOOT_SERVICES boot;
 EFI_SYSTEM_TABLE *gST = &systemTable;
@@ -30,6 +30,8 @@ static UINT8 selectedBar;
 static BOOLEAN duplicate;
 static EFI_PHYSICAL_ADDRESS expected;
 static unsigned installations;
+static unsigned fills;
+static UINT32 expectedBytes;
 static EFI_ACPI_2_0_ROOT_SYSTEM_DESCRIPTION_POINTER rsdp;
 static EFI_ACPI_DESCRIPTION_HEADER dsdt;
 static EFI_ACPI_2_0_FIXED_ACPI_DESCRIPTION_TABLE fadt;
@@ -43,14 +45,20 @@ VOID *EFIAPI AllocatePool(UINTN n) { return malloc(n); }
 VOID EFIAPI FreePool(VOID *p) { free(p); }
 VOID *EFIAPI ZeroMem(VOID *p, UINTN n) { return memset(p, 0, n); }
 VOID *EFIAPI CopyMem(VOID *p, CONST VOID *s, UINTN n) { return memcpy(p, s, n); }
+INTN EFIAPI CompareMem(CONST VOID *a, CONST VOID *b, UINTN n) { return memcmp(a, b, n); }
 UINT16 EFIAPI ReadUnaligned16(CONST UINT16 *p) { UINT16 n; memcpy(&n, p, 2); return n; }
 UINT32 EFIAPI ReadUnaligned32(CONST UINT32 *p) { UINT32 n; memcpy(&n, p, 4); return n; }
 UINT64 EFIAPI ReadUnaligned64(CONST UINT64 *p) { UINT64 n; memcpy(&n, p, 8); return n; }
+UINT32 EFIAPI WriteUnaligned32(UINT32 *p, UINT32 n) { memcpy(p, &n, 4); return n; }
 UINT64 EFIAPI WriteUnaligned64(UINT64 *p, UINT64 n) { memcpy(p, &n, 8); return n; }
 UINT8 EFIAPI CalculateCheckSum8(CONST UINT8 *p, UINTN n) {
   UINT8 sum = 0;
   while (n--) sum -= *p++;
   return sum;
+}
+
+VOID EFIAPI PrintFuncNameMessage(CONST BOOLEAN error, CONST CHAR8 *func, CONST CHAR16 *format, ...) {
+  (void)error; (void)func; (void)format;
 }
 
 EFI_STATUS EFIAPI EfiGetSystemConfigurationTable(EFI_GUID *guid, VOID **table) {
@@ -93,18 +101,25 @@ static EFI_STATUS EFIAPI get_bar(EFI_PCI_IO_PROTOCOL *p, UINT8 bar, UINT64 *flag
   memcpy(*out, &resource, sizeof(resource));
   return EFI_SUCCESS;
 }
+// No query or mode switch is allowed in the experimental selection path.
 static EFI_STATUS EFIAPI query(EFI_GRAPHICS_OUTPUT_PROTOCOL *g, UINT32 i, UINTN *size,
                               EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **info) {
-  assert(g == &gop && i < 2);
-  *size = sizeof(**info);
-  *info = malloc(*size);
-  **info = modeInfo[i];
-  return EFI_SUCCESS;
+  (void)g; (void)i; (void)size; (void)info;
+  assert(!"Unexpected GOP QueryMode");
+  return EFI_UNSUPPORTED;
 }
 static EFI_STATUS EFIAPI set(EFI_GRAPHICS_OUTPUT_PROTOCOL *g, UINT32 i) {
-  assert(g == &gop && i < 2);
-  mode.Mode = i;
-  mode.Info = &modeInfo[i];
+  (void)g; (void)i;
+  assert(!"Unexpected GOP SetMode");
+  return EFI_UNSUPPORTED;
+}
+static EFI_STATUS EFIAPI blt(EFI_GRAPHICS_OUTPUT_PROTOCOL *g, EFI_GRAPHICS_OUTPUT_BLT_PIXEL *p,
+                            EFI_GRAPHICS_OUTPUT_BLT_OPERATION op, UINTN sx, UINTN sy, UINTN dx,
+                            UINTN dy, UINTN w, UINTN h, UINTN delta) {
+  assert(g == &gop && op == EfiBltVideoFill && p->Red == 0 && p->Green == 0 && p->Blue == 0);
+  assert(!sx && !sy && !dx && !dy && !delta);
+  assert(w == mode.Info->HorizontalResolution && h == mode.Info->VerticalResolution);
+  fills++;
   return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI install(EFI_ACPI_TABLE_PROTOCOL *p, VOID *table, UINTN size, UINTN *key) {
@@ -116,8 +131,21 @@ static EFI_STATUS EFIAPI install(EFI_ACPI_TABLE_PROTOCOL *p, VOID *table, UINTN 
     EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR r;
     memcpy(&r, (UINT8*)table + i, sizeof(r));
     if (r.Desc == ACPI_ADDRESS_SPACE_DESCRIPTOR && r.Len == sizeof(r)-3 &&
-        r.ResType == ACPI_ADDRESS_SPACE_TYPE_MEM && r.AddrLen == BYTES) {
-      assert(r.AddrRangeMin == expected && r.AddrRangeMax == expected + BYTES - 1);
+        r.ResType == ACPI_ADDRESS_SPACE_TYPE_MEM && r.AddrLen == expectedBytes) {
+      assert(r.AddrRangeMin == expected && r.AddrRangeMax == expected + expectedBytes - 1);
+      matches++;
+    }
+  }
+  assert(matches == 1);
+  matches = 0;
+  static const char magic[8] = {'U','7','F','B','v','2',0,0};
+  for (UINTN i = sizeof(*h); i + 24 <= size; i++) {
+    UINT8 *p = (UINT8*)table + i;
+    if (!memcmp(p, magic, sizeof(magic))) {
+      assert(ReadUnaligned32((UINT32*)(p+8)) == mode.Info->HorizontalResolution);
+      assert(ReadUnaligned32((UINT32*)(p+12)) == mode.Info->VerticalResolution);
+      assert(ReadUnaligned32((UINT32*)(p+16)) == mode.Info->PixelsPerScanLine);
+      assert(ReadUnaligned32((UINT32*)(p+20)) == mode.Info->PixelFormat);
       matches++;
     }
   }
@@ -132,6 +160,7 @@ static EFI_STATUS EFIAPI install(EFI_ACPI_TABLE_PROTOCOL *p, VOID *table, UINTN 
 }
 static void reset(UINT64 base) {
   expected = base;
+  expectedBytes = BYTES;
   dsdt = (EFI_ACPI_DESCRIPTION_HEADER){
     .Signature = EFI_ACPI_2_0_DIFFERENTIATED_SYSTEM_DESCRIPTION_TABLE_SIGNATURE,
     .Length = sizeof(dsdt), .Revision = 2 };
@@ -171,12 +200,20 @@ static void reset(UINT64 base) {
     .SizeOfInfo = sizeof(*modeInfo), .FrameBufferBase = base, .FrameBufferSize = BYTES };
   ReadGopMode(&gop);
 }
-static void pass(UINT64 base, const char *filename) {
+static void pass(UINT64 base, UINT32 width, UINT32 height, UINT32 stride,
+                 EFI_GRAPHICS_PIXEL_FORMAT format, const char *filename) {
   EFI_ACPI_TABLE_PROTOCOL *a = NULL;
   UINTN key;
   reset(base);
+  modeInfo[0].HorizontalResolution = width;
+  modeInfo[0].VerticalResolution = height;
+  modeInfo[0].PixelsPerScanLine = stride;
+  modeInfo[0].PixelFormat = format;
+  expectedBytes = width && height ? stride * height * 4 : 0;
+  mode.FrameBufferSize = expectedBytes;
+  resource.AddrLen = (UINT64)expectedBytes + 0x100000;
   output = filename;
-  assert(PrepareWinPeGopDisplay() == EFI_SUCCESS && mode.Mode == 1);
+  assert(PrepareWinPeGopDisplay() == EFI_SUCCESS && mode.Mode == 0);
   assert(InstallWinPeGop(&a, &key) == EFI_SUCCESS && a == &acpi);
 }
 static void reject(void) {
@@ -196,20 +233,27 @@ int main(int argc, char **argv) {
   gop.Mode = &mode;
   gop.QueryMode = query;
   gop.SetMode = set;
+  gop.Blt = blt;
   pci.Pci.Read = read_config;
   pci.GetBarAttributes = get_bar;
   acpi.InstallAcpiTable = install;
-  pass(0x80000000, argv[1]);
-  pass(0x102000000ULL, argv[2]);
-  pass(0x800000000ULL, NULL);
+  pass(0x80000000, 800, 600, 832, PixelBlueGreenRedReserved8BitPerColor, argv[1]);
+  pass(0x102000000ULL, 1920, 1080, 1920, PixelRedGreenBlueReserved8BitPerColor, argv[2]);
+  pass(0x800000000ULL, 1366, 768, 1408, PixelBlueGreenRedReserved8BitPerColor, NULL);
+  pass(0x800000000ULL, 3840, 2160, 3840, PixelRedGreenBlueReserved8BitPerColor, NULL);
+  pass(0x80000000, 8, 8, 8, PixelBlueGreenRedReserved8BitPerColor, NULL);
   reset(0x102000000ULL); resource.AddrLen = BYTES; reject();
   reset(0x102000000ULL); resource.ResType = ACPI_ADDRESS_SPACE_TYPE_IO; reject();
   reset(0x102000000ULL); config.Hdr.Command = 0; reject();
   reset(0x102000000ULL); config.Hdr.ClassCode[2] = PCI_CLASS_NETWORK; reject();
   reset(0x102000000ULL); duplicate = TRUE; reject();
   reset(0x102000000ULL); mode.FrameBufferSize = BYTES - 1; reject();
-  reset(0x102000000ULL); modeInfo[1].PixelsPerScanLine++; reject();
-  reset(0x102000000ULL); modeInfo[1].PixelFormat = PixelBltOnly; reject();
+  reset(0x102000000ULL); modeInfo[0].PixelsPerScanLine--; reject();
+  reset(0x102000000ULL); modeInfo[0].HorizontalResolution = 0; reject();
+  reset(0x102000000ULL); modeInfo[0].VerticalResolution = 0; reject();
+  reset(0x102000000ULL); modeInfo[0].PixelsPerScanLine = MAX_UINT32; reject();
+  reset(0x102000000ULL); modeInfo[0].VerticalResolution = MAX_UINT32; reject();
+  reset(0x102000000ULL); modeInfo[0].PixelFormat = PixelBltOnly; reject();
   reset(0x102000000ULL); mode.FrameBufferBase++; reject();
   reset(MAX_UINT64 - 0xFFF); reject();
   reset(0x102000000ULL); dsdt.Revision = 1; reject();
@@ -218,6 +262,13 @@ int main(int argc, char **argv) {
   reset(0x102000000ULL); rsdp.XsdtAddress = 0; reject();
   reset(0x80000000); dsdt.Revision = 1;
   assert(PrepareWinPeGopDisplay() == EFI_SUCCESS);
-  puts("Passed low/high GOP, generic PCI resource, QWordMemory and rejection tests");
+  assert(LockWinPeGopMode() == EFI_SUCCESS && gop.SetMode != set);
+  assert(LockWinPeGopMode() == EFI_ALREADY_STARTED);
+  assert(gop.SetMode(&gop, 1) == EFI_UNSUPPORTED && mode.Mode == 0 && fills == 0);
+  assert(gop.SetMode(&gop, 0) == EFI_SUCCESS && mode.Mode == 0 && fills == 1);
+  UnlockWinPeGopMode();
+  assert(gop.SetMode == set);
+  UnlockWinPeGopMode();
+  puts("Passed native GOP preservation, dynamic geometry, boot-time mode lock, low/high PCI resources and rejection tests");
   return 0;
 }

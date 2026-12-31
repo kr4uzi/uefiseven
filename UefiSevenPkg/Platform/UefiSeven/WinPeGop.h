@@ -10,6 +10,12 @@ PrepareWinPeGopDisplay (
   );
 
 EFI_STATUS
+LockWinPeGopMode (VOID);
+
+VOID
+UnlockWinPeGopMode (VOID);
+
+EFI_STATUS
 InstallWinPeGop (
   OUT EFI_ACPI_TABLE_PROTOCOL  **Acpi,
   OUT UINTN                    *Key

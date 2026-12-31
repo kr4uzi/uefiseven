@@ -824,7 +824,7 @@ UefiMain (
 #ifdef UEFI7_PE_GOP
   Status = PrepareWinPeGopDisplay ();
   if (EFI_ERROR (Status)) {
-    PrintError (L"No usable 1024x768 GOP framebuffer for ACPI (%r). Skipping the video shim.\n", Status);
+    PrintError (L"No usable native GOP framebuffer for ACPI (%r). Skipping the video shim.\n", Status);
     goto Exit;
   }
 #else
@@ -843,8 +843,14 @@ UefiMain (
   if (!EFI_ERROR (Status) && (Size == sizeof (SecureBoot))) {
     PrintDebug (L"SecureBoot=%u\n", (UINT32)SecureBoot);
   }
-  Status = InstallWinPeGop (&Acpi, &TableKey);
-  InstalledTable = !EFI_ERROR (Status);
+  Status = LockWinPeGopMode ();
+  if (!EFI_ERROR (Status)) {
+    Status = InstallWinPeGop (&Acpi, &TableKey);
+    InstalledTable = !EFI_ERROR (Status);
+    if (!InstalledTable) {
+      UnlockWinPeGopMode ();
+    }
+  }
   PrintDebug (L"WinPE GOP console SSDT: %r (INT 10h installation disabled)\n", Status);
 #else
   // Only the VBE table describes a smaller view. The firmware continues
@@ -979,6 +985,7 @@ UefiMain (
 #ifdef UEFI7_PE_GOP
   if (InstalledTable) {
     Acpi->UninstallAcpiTable (Acpi, TableKey);
+    UnlockWinPeGopMode ();
   }
 #endif
   if (!EFI_ERROR (IvtAllocationStatus) && !InstalledHandler) {

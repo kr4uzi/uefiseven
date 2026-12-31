@@ -31,14 +31,14 @@ class DisplayTest(unittest.TestCase):
                "address": 0x102000000, "size": 0x1000000}
         devices = [{"devices": [{"qdev_id": "display0", "regions": [bar]}]}]
         with patch("smoke_gop.qmp", return_value=devices):
-            self.assertEqual(high_framebuffer(None), 0x102000000)
+            self.assertEqual(high_framebuffer(None, 1920 * 1080 * 4), 0x102000000)
             for invalid in ({"address": 0x80000000}, {"address": 0x100000000},
                             {"mem_type_64": False}, {"size": 4096}):
                 with self.subTest(invalid=invalid):
                     previous = bar.copy()
                     bar.update(invalid)
                     with self.assertRaisesRegex(RuntimeError, "high 64-bit BAR"):
-                        high_framebuffer(None)
+                        high_framebuffer(None, 1920 * 1080 * 4)
                     bar.update(previous)
 
     def test_standard_vga(self):

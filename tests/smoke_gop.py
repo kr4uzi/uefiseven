@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
@@ -49,7 +50,7 @@ def check_no_vga(vm, high=False):
     print(f"Verified bochs-display, PCI class 0380, memory BARs {[bar for bar, _ in bars]} only, no VGA adapter", flush=True)
 
 
-def high_framebuffer(vm):
+def high_framebuffer(vm, minimum_bytes=4):
     # Test fixture only. Firmware must actually assign a 64-bit BAR above
     # 4 GiB and leave it there through WinPE startup.
     devices = [dev for bus in qmp(vm, "query-pci") for dev in bus["devices"]]
@@ -60,7 +61,7 @@ def high_framebuffer(vm):
             [bar] = [r for r in dev["regions"] if r["bar"] == 0]
             if (bar.get("type") != "memory" or not bar.get("mem_type_64")
                     or bar["address"] < 1 << 32 or (bar["address"] & 0xFFFFFFFF) == 0
-                    or bar["size"] < 1024 * 768 * 4):
+                    or bar["size"] < minimum_bytes):
                 raise RuntimeError(f"Expected a firmware-assigned high 64-bit BAR, got {bar!r}")
             print(f"High framebuffer BAR: 0x{bar['address']:X}, size 0x{bar['size']:X}", flush=True)
             return bar["address"]
@@ -90,15 +91,52 @@ commit
     print("Enabled quietboot on the disposable WinPE copy", flush=True)
 
 
-def screen(vm, ppm, matches, desktop=False):
+def ppm_size(ppm):
+    with ppm.open("rb") as f:
+        if f.readline().strip() != b"P6":
+            raise RuntimeError("Expected a QEMU P6 screenshot")
+        dimensions = tuple(map(int, f.readline().split()))
+        if len(dimensions) != 2 or min(dimensions) <= 0:
+            raise RuntimeError("Invalid QEMU screenshot dimensions")
+        return dimensions
+
+
+def resolution(value):
+    try:
+        width, height = map(int, value.lower().split("x"))
+        if width <= 0 or height <= 0 or width * height * 4 > 0x7fffffff:
+            raise ValueError
+        return (width, height)
+    except ValueError:
+        raise argparse.ArgumentTypeError("Expected WIDTHxHEIGHT") from None
+
+
+def preferred_mode(work, dimensions):
+    # Test-only OVMF platform variable (OvmfPkg/PlatformDxe/PlatformConfig.c).
+    # Select the mode in firmware, not in UefiSeven.
+    config = work / "resolution.json"
+    config.write_text(json.dumps({"version": 2, "variables": [{
+        "name": "PlatformConfig", "guid": "7235c51c-0c80-4cab-87ac-3b084a6304b1",
+        "attr": 7, "data": struct.pack("<II", *dimensions).hex()
+    }]}))
+    return ["--set-json", str(config)]
+
+
+def screen(vm, ppm, matches, desktop=False, expected=None):
     # A serial success marker alone also occurs on the stuck Windows logo.
-    end = time.monotonic() + 45
+    end = time.monotonic() + 90
     while time.monotonic() < end:
         qmp(vm, "screendump", filename=str(ppm))
+        width, height = ppm_size(ppm)
+        if expected and (width, height) != expected:
+            raise RuntimeError(f"Display changed to {width}x{height}; expected {expected}")
         if desktop:
-            # Enlarge the small WinPE system font for OCR only. Keep the raw screen as evidence.
+            # This WinPE fixture has an 800x600 logical desktop. Crop the
+            # centered rendering, or use the whole screen if it is smaller.
+            cw, ch = min(width, 800), min(height, 600)
+            crop = f"{cw}x{ch}+{(width-cw)//2}+{(height-ch)//2}"
             gray = subprocess.check_output([shutil.which("magick") or "convert", ppm,
-                                            "-crop", "800x600+112+84", "-sample", "200%",
+                                            "-crop", crop, "+repage", "-sample", "1600x1200",
                                             "-colorspace", "gray", "pgm:-"], timeout=10)
             text = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "11"],
                                            input=gray, timeout=10).decode()
@@ -117,9 +155,9 @@ def press(vm, *keys):
     time.sleep(0.2)
 
 
-def notepad_test(vm, ppm):
+def notepad_test(vm, ppm, expected=None):
     def check(matches):
-        screen(vm, ppm, matches, desktop=True)
+        screen(vm, ppm, matches, desktop=True, expected=expected)
 
     check(lambda s: "wpeinit returned" in s and "starting windows" not in s)
     for key in (*"notepad", "ret"):
@@ -144,7 +182,7 @@ def notepad_test(vm, ppm):
     check(find_dialog)
 
 
-def exercise(vm, work, notepad, no_vga, high=False):
+def exercise(vm, work, notepad, no_vga, high=False, expected=None):
     if "QMP" not in json.loads(vm.stdout.readline()):
         raise RuntimeError("Missing QEMU greeting")
     qmp(vm, "qmp_capabilities")
@@ -168,18 +206,19 @@ def exercise(vm, work, notepad, no_vga, high=False):
     if vector.partition(":")[2].split() != ["0x00"] * 4:
         raise RuntimeError(f"Expected an empty INT 10h vector. Got {vector!r}")
     print("INT 10h vector is zero at wpeinit", flush=True)
-    base = high_framebuffer(vm) if high else None
+    minimum = expected[0] * expected[1] * 4 if expected else 4
+    base = high_framebuffer(vm, minimum) if high else None
     if notepad:
-        notepad_test(vm, ppm)
-        if high and high_framebuffer(vm) != base:
+        notepad_test(vm, ppm, expected)
+        if high and high_framebuffer(vm, minimum) != base:
             raise RuntimeError("Framebuffer BAR moved during desktop rendering")
         return base
-    screen(vm, ppm, lambda s: "system32>" in s and "6.1.7601" not in s and "starting windows" not in s)
+    screen(vm, ppm, lambda s: "system32>" in s and "6.1.7601" not in s and "starting windows" not in s, expected=expected)
     for key in ("v", "e", "r", "ret"):
         press(vm, key)
     screen(vm, ppm, lambda s: "system32>ver" in s and "microsoft windows" in s
-           and "6.1.7601" in s and s.count("system32>") >= 2)
-    if high and high_framebuffer(vm) != base:
+           and "6.1.7601" in s and s.count("system32>") >= 2, expected=expected)
+    if high and high_framebuffer(vm, minimum) != base:
         raise RuntimeError("Framebuffer BAR moved during console rendering")
     return base
 
@@ -197,8 +236,10 @@ def run(args, work):
     subprocess.run(["openssl", "x509", "-inform", "DER", "-in", args.cert, "-out", signer], check=True)
     subprocess.run(["mcopy", "-i", partition, "::/EFI/BOOT/BOOTX64.EFI", work / "boot.efi"], check=True)
     subprocess.run(["sbverify", "--cert", signer, work / "boot.efi"], check=True)
+    dimensions = args.resolution
+    options = preferred_mode(work, dimensions) if dimensions else []
     subprocess.run(["virt-fw-vars", "-i", ovmf / "OVMF_VARS_4M.ms.fd",
-                    "--add-db", OWNER, signer, "--secure-boot", "-o", work / "vars.fd"], check=True)
+                    "--add-db", OWNER, signer, "--secure-boot", *options, "-o", work / "vars.fd"], check=True)
 
     video = NO_VGA if args.no_vga else ["-vga", "std"]
     if args.high_framebuffer:
@@ -212,7 +253,7 @@ def run(args, work):
            "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "if=ide,format=raw,file=pe.img"]
     with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
         try:
-            base = exercise(vm, work, args.notepad, args.no_vga, args.high_framebuffer)
+            base = exercise(vm, work, args.notepad, args.no_vga, args.high_framebuffer, dimensions)
         finally:
             if vm.poll() is None:
                 try:
@@ -228,6 +269,16 @@ def run(args, work):
                      "Launch: Found the Windows boot manager GUID"):
         if expected not in log:
             raise RuntimeError(f"Missing {expected!r} in UefiSeven log\n{log[-600:]}")
+    # Verify the firmware-selected mode reached the actual display and
+    # was maintained through the Windows rendering exercise.
+    width = re.search(r"HorizontalResolution = (\d+)", log)
+    height = re.search(r"VerticalResolution = (\d+)", log)
+    if width is None or height is None:
+        raise RuntimeError("Missing GOP geometry in firmware log")
+    mode = (int(width[1]), int(height[1]))
+    if mode != ppm_size(work / "display.ppm") or (dimensions and mode != dimensions):
+        raise RuntimeError(f"Firmware GOP mode {mode} differs from the tested screen or requested mode")
+    print(f"Verified preserved GOP mode {mode[0]}x{mode[1]}", flush=True)
     if args.high_framebuffer:
         match = re.search(r"FrameBufferBase = ([0-9a-fA-F]+)", log)
         if match is None or int(match[1], 16) != base:
@@ -243,6 +294,7 @@ def main():
     parser.add_argument("--notepad", action="store_true", help="test a --gop-desktop image with Notepad")
     parser.add_argument("--no-vga", action="store_true", help="use only a non-VGA Bochs display without a video ROM")
     parser.add_argument("--high-framebuffer", action="store_true", help="require the no-VGA fixture with firmware-assigned VRAM above 4 GiB")
+    parser.add_argument("--resolution", type=resolution, help="set and verify the OVMF preferred GOP mode (WIDTHxHEIGHT)")
     parser.add_argument("--quietboot", action="store_true", help="suppress the boot animation on the temporary disk")
     parser.add_argument("--screenshot", type=Path, help="save the last QEMU screen to a new PPM file")
     args = parser.parse_args()
