@@ -135,11 +135,18 @@ def screen(vm, ppm, matches, desktop=False, expected=None):
             # centered rendering, or use the whole screen if it is smaller.
             cw, ch = min(width, 800), min(height, 600)
             crop = f"{cw}x{ch}+{(width-cw)//2}+{(height-ch)//2}"
-            gray = subprocess.check_output([shutil.which("magick") or "convert", ppm,
-                                            "-crop", crop, "+repage", "-sample", "1600x1200",
-                                            "-colorspace", "gray", "pgm:-"], timeout=10)
-            text = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "11"],
-                                           input=gray, timeout=10).decode()
+            def desktop_ocr(scaling):
+                gray = subprocess.check_output([shutil.which("magick") or "convert", ppm,
+                                                "-crop", crop, "+repage", scaling, "1600x1200",
+                                                "-colorspace", "gray", "pgm:-"], timeout=10)
+                return subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "11"],
+                                               input=gray, timeout=10).decode()
+
+            text = desktop_ocr("-sample")
+            # Halftone-reduced glyphs may be easier to recognize after
+            # interpolated rather than nearest-neighbor enlargement.
+            if (width < 800 or height < 600) and not matches(" ".join(text.lower().split())):
+                text = desktop_ocr("-resize")
         else:
             text = subprocess.check_output(["tesseract", ppm, "stdout", "--psm", "6"],
                                            timeout=10, text=True)
@@ -159,7 +166,11 @@ def notepad_test(vm, ppm, expected=None):
     def check(matches):
         screen(vm, ppm, matches, desktop=True, expected=expected)
 
-    check(lambda s: "wpeinit returned" in s and "starting windows" not in s)
+    # Small, scaled framebuffers can render "w" sufficiently narrow that
+    # OCR reads it as "v"; the actual wpeinit result is verified on COM1.
+    def prompt(s):
+        return re.search(r"[wv]peinit returned", s) is not None
+    check(lambda s: prompt(s) and "starting windows" not in s)
     for key in (*"notepad", "ret"):
         press(vm, key)
     check(lambda s: "file edit format" in s and "hello winpe" not in s)
@@ -167,7 +178,7 @@ def notepad_test(vm, ppm, expected=None):
         press(vm, "spc" if key == " " else key)
     check(lambda s: "hello winpe" in s)
     press(vm, "alt", "tab")
-    check(lambda s: "wpeinit returned" in s and "hello winpe" not in s)
+    check(lambda s: prompt(s) and "hello winpe" not in s)
     press(vm, "alt", "tab")
     check(lambda s: "hello winpe" in s)
     press(vm, "ctrl", "f")
