@@ -1,4 +1,4 @@
-/* Mirror an attached WinPE 3.1 console or its desktop on a QEMU framebuffer.
+/* Mirror an attached WinPE 3.1 console or its desktop on a GOP framebuffer.
  * Windows owns the console, keyboard and command execution. No input hooks.
  */
 #include <windows.h>

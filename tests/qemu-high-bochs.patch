@@ -1,0 +1,37 @@
+--- a/hw/display/bochs-display.c
++++ b/hw/display/bochs-display.c
+@@ -38,6 +38,7 @@
+     QemuConsole      *con;
+     MemoryRegion     vram;
+     MemoryRegion     mmio;
++    MemoryRegion     padding_bar;
+     MemoryRegion     vbe;
+     MemoryRegion     qext;
+     MemoryRegion     edid;
+@@ -292,8 +293,13 @@
+     memory_region_add_subregion(&s->mmio, PCI_VGA_QEXT_OFFSET, &s->qext);
+ 
+     pci_set_byte(&s->pci.config[PCI_REVISION_ID], 2);
+-    pci_register_bar(&s->pci, 0, PCI_BASE_ADDRESS_MEM_PREFETCH, &s->vram);
+-    pci_register_bar(&s->pci, 2, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->mmio);
++    pci_register_bar(&s->pci, 0, PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH, &s->vram);
++    /* Test fixture: OVMF enumerates BARs by resource index and its Bochs
++     * driver expects index 2 to expose DISPI. Include one inert resource. */
++    memory_region_init_io(&s->padding_bar, obj, &unassigned_io_ops, NULL,
++                          "bochs-test-padding", PCI_VGA_MMIO_SIZE);
++    pci_register_bar(&s->pci, 2, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->padding_bar);
++    pci_register_bar(&s->pci, 3, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->mmio);
+ 
+     if (s->enable_edid) {
+         qemu_edid_generate(s->edid_blob, sizeof(s->edid_blob), &s->edid_info);
+--- a/hw/i386/acpi-build.c
++++ b/hw/i386/acpi-build.c
+@@ -1375,7 +1375,7 @@
+     bool cxl_present = false;
+     int i;
+     VMBusBridge *vmbus_bridge = vmbus_bridge_find();
+-    AcpiTable table = { .sig = "DSDT", .rev = 1, .oem_id = x86ms->oem_id,
++    AcpiTable table = { .sig = "DSDT", .rev = 2, .oem_id = x86ms->oem_id,
+                         .oem_table_id = x86ms->oem_table_id };
+ 
+     assert(!!i440fx != !!q35);

@@ -821,11 +821,19 @@ UefiMain (
   //
   // Windows 7 prefers a 1024x768 resolution.
   //
+#ifdef UEFI7_PE_GOP
+  Status = PrepareWinPeGopDisplay ();
+  if (EFI_ERROR (Status)) {
+    PrintError (L"No usable 1024x768 GOP framebuffer for ACPI (%r). Skipping the video shim.\n", Status);
+    goto Exit;
+  }
+#else
   Status = PrepareVbeDisplay (1024, 768);
   if (EFI_ERROR (Status)) {
     PrintError (L"No usable 1024x768 linear framebuffer for VBE (%r). Skipping the video shim.\n", Status);
     goto Exit;
   }
+#endif
   if (mVerboseMode || mLogToFile) {
     PrintVideoInfo ();
   }

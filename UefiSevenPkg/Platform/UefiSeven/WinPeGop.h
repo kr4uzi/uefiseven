@@ -5,6 +5,11 @@
 #include <Protocol/AcpiTable.h>
 
 EFI_STATUS
+PrepareWinPeGopDisplay (
+  VOID
+  );
+
+EFI_STATUS
 InstallWinPeGop (
   OUT EFI_ACPI_TABLE_PROTOCOL  **Acpi,
   OUT UINTN                    *Key

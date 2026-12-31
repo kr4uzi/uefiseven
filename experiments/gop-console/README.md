@@ -1,9 +1,9 @@
 # WinPE 3.1 console and desktop on a GOP framebuffer
 
-**Disposable QEMU guests only.** This experiment targets the English WinPE
-3.1 x64 desktop on Q35 with standard VGA or the non-VGA Bochs display
-and UEFI firmware without CSM. The normal builds and WinPE image leave
-this feature out.
+**Experimental; validate in disposable VMs first.** This targets the English
+WinPE 3.1 x64 desktop on CSM-free UEFI systems. It uses firmware-described
+GOP and PCI resources, rather than identifying a particular display device.
+The normal builds and WinPE image leave this feature out.
 
 In the control run, Windows reached `wpeinit` and reported success on COM1
 while the screen still showed *Starting Windows*. The experimental build
@@ -12,10 +12,17 @@ can draw the console and other windows after Windows takes over the machine.
 ## How the display survives handoff
 
 1. UefiSeven selects a 1024×768 GOP mode. It accepts a page-aligned, 32-bit
-   BGR surface with 4096 bytes per scanline, wholly below 4 GiB. Its base
-   must match BAR0 on the QEMU display. Both adapters use PCI 1234:1111.
-2. UefiSeven publishes a small ACPI SSDT and starts the Microsoft boot
-   manager. It keeps the normal page-zero allocation, skips VGA ROM writes
+   BGR surface with 4096 bytes per scanline. The entire surface must fall
+   inside one enabled display controller's firmware-assigned memory BAR;
+   the framebuffer can start at an offset within any BAR, below or above
+   4 GiB. UefiSeven does not modify PCI resource assignments. A surface
+   extending above 4 GiB requires DSDT revision 2 or higher, because the
+   DSDT determines the AML interpreter's integer width (ACPI §5.2.11).
+   UefiSeven refuses a mapping without that guarantee.
+2. UefiSeven publishes a small ACPI SSDT whose private QWordMemory
+   descriptor carries the complete 64-bit physical address. The descriptor
+   is not a second device resource claim (_CRS); PCI already owns the BAR.
+   It starts the Microsoft boot manager. It keeps the normal page-zero allocation, skips VGA ROM writes
    and never installs an INT 10h vector. It makes no GOP calls after
    `ExitBootServices`.
 3. WinPE's in-box WmiAcpi driver exposes the table's method. The only
@@ -111,6 +118,30 @@ Find dialog check. The test checks the bottom row twice, three seconds apart.
 loader's quietboot setting (26000041) on the disposable disk copy.
 The source image, WIM and host boot configuration stay untouched.
 This suppresses boot graphics and can hide early boot diagnostics.
+
+### Test a framebuffer above 4 GiB without VGA
+
+Stock QEMU 10.0.13 uses a 32-bit VRAM BAR for bochs-display and a revision-1
+DSDT for Q35. For this test only, apply `tests/qemu-high-bochs.patch` to
+the QEMU 10.0.13 source, build qemu-system-x86_64, and put that binary first
+on PATH. The fixture gives the display a 64-bit VRAM BAR, preserves the
+GOP driver's expected MMIO resource index, and exposes revision-2 AML
+integers. The test uses stock OVMF and asks it to allocate a 64-bit MMIO
+window; a separate test device ensures the high framebuffer has nonzero
+low address bits. None of the fixture changes is part of UefiSeven.
+
+```sh
+PATH=/path/to/patched-qemu/build:$PATH python3 tests/smoke_gop.py \
+    "$out/desktop.img" "$out/signed/UefiSeven.cer" \
+    --no-vga --high-framebuffer --quietboot --notepad \
+    --screenshot "$out/notepad-high.ppm"
+```
+
+In addition to the desktop checks, this test verifies that no VGA
+adapter is present, the BAR is 64-bit and above 4 GiB, its address matches
+the firmware GOP log and does not move during the desktop test.
+QEMU coverage is not a guarantee that the address and mode remain stable
+on arbitrary physical GPUs.
 
 ### Console only
 

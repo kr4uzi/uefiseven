@@ -57,6 +57,7 @@
 [Guids]
   gEfiFileInfoGuid
   gBcdWindowsBootmgrGuid
+  gEfiAcpi20TableGuid
 
 [Protocols]
   gEfiAcpiTableProtocolGuid             ## CONSUMES

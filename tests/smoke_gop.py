@@ -28,7 +28,7 @@ def qmp(vm, command, **args):
     raise RuntimeError("QEMU exited before replying")
 
 
-def check_no_vga(vm):
+def check_no_vga(vm, high=False):
     # Standard VGA and bochs-display both have PCI ID 1234:1111. Check the
     # model, class and BARs, including any extra adapters behind bridges.
     models = {item["name"]: item["type"] for item in qmp(vm, "qom-list", path="/machine/peripheral")}
@@ -40,10 +40,31 @@ def check_no_vga(vm):
         code = dev["class_info"]["class"]
         if code == 0x0001 or code >> 8 == 0x03:
             displays.append((dev["qdev_id"], code, sorted((r["bar"], r["type"]) for r in dev["regions"])))
-    expected = [("display0", 0x0380, [(0, "memory"), (2, "memory")])]
+    bars = [(0, "memory"), (2, "memory")]
+    if high:
+        bars.append((3, "memory"))  # inert padding BAR in the high fixture
+    expected = [("display0", 0x0380, bars)]
     if models.get("display0") != "child<bochs-display>" or displays != expected:
         raise RuntimeError(f"Expected only a ROM-free non-VGA Bochs display. Found {displays!r}")
-    print("Verified bochs-display, PCI class 0380, memory BARs 0 and 2 only, no VGA adapter", flush=True)
+    print(f"Verified bochs-display, PCI class 0380, memory BARs {[bar for bar, _ in bars]} only, no VGA adapter", flush=True)
+
+
+def high_framebuffer(vm):
+    # Test fixture only. Firmware must actually assign a 64-bit BAR above
+    # 4 GiB and leave it there through WinPE startup.
+    devices = [dev for bus in qmp(vm, "query-pci") for dev in bus["devices"]]
+    while devices:
+        dev = devices.pop()
+        devices.extend(dev.get("pci_bridge", {}).get("devices", []))
+        if dev["qdev_id"] == "display0":
+            [bar] = [r for r in dev["regions"] if r["bar"] == 0]
+            if (bar.get("type") != "memory" or not bar.get("mem_type_64")
+                    or bar["address"] < 1 << 32 or (bar["address"] & 0xFFFFFFFF) == 0
+                    or bar["size"] < 1024 * 768 * 4):
+                raise RuntimeError(f"Expected a firmware-assigned high 64-bit BAR, got {bar!r}")
+            print(f"High framebuffer BAR: 0x{bar['address']:X}, size 0x{bar['size']:X}", flush=True)
+            return bar["address"]
+    raise RuntimeError("Missing display0")
 
 
 def quiet_boot(partition, work):
@@ -123,12 +144,12 @@ def notepad_test(vm, ppm):
     check(find_dialog)
 
 
-def exercise(vm, work, notepad, no_vga):
+def exercise(vm, work, notepad, no_vga, high=False):
     if "QMP" not in json.loads(vm.stdout.readline()):
         raise RuntimeError("Missing QEMU greeting")
     qmp(vm, "qmp_capabilities")
     if no_vga:
-        check_no_vga(vm)
+        check_no_vga(vm, high)
     serial = work / "serial"
     ppm = work / "display.ppm"
     deadline = time.monotonic() + 300
@@ -147,14 +168,20 @@ def exercise(vm, work, notepad, no_vga):
     if vector.partition(":")[2].split() != ["0x00"] * 4:
         raise RuntimeError(f"Expected an empty INT 10h vector. Got {vector!r}")
     print("INT 10h vector is zero at wpeinit", flush=True)
+    base = high_framebuffer(vm) if high else None
     if notepad:
         notepad_test(vm, ppm)
-        return
+        if high and high_framebuffer(vm) != base:
+            raise RuntimeError("Framebuffer BAR moved during desktop rendering")
+        return base
     screen(vm, ppm, lambda s: "system32>" in s and "6.1.7601" not in s and "starting windows" not in s)
     for key in ("v", "e", "r", "ret"):
         press(vm, key)
     screen(vm, ppm, lambda s: "system32>ver" in s and "microsoft windows" in s
            and "6.1.7601" in s and s.count("system32>") >= 2)
+    if high and high_framebuffer(vm) != base:
+        raise RuntimeError("Framebuffer BAR moved during console rendering")
+    return base
 
 
 def run(args, work):
@@ -174,6 +201,9 @@ def run(args, work):
                     "--add-db", OWNER, signer, "--secure-boot", "-o", work / "vars.fd"], check=True)
 
     video = NO_VGA if args.no_vga else ["-vga", "std"]
+    if args.high_framebuffer:
+        video = [*video, "-fw_cfg", "name=opt/ovmf/X-PciMmio64Mb,string=64",
+                 "-device", "pci-testdev,membar=32M"]
     cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg,smm=on", "-cpu", "Nehalem",
            "-m", "1536", "-smp", "2", "-no-reboot", "-nic", "none", *video,
            "-global", "driver=cfi.pflash01,property=secure,value=on",
@@ -182,7 +212,7 @@ def run(args, work):
            "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "if=ide,format=raw,file=pe.img"]
     with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
         try:
-            exercise(vm, work, args.notepad, args.no_vga)
+            base = exercise(vm, work, args.notepad, args.no_vga, args.high_framebuffer)
         finally:
             if vm.poll() is None:
                 try:
@@ -198,6 +228,11 @@ def run(args, work):
                      "Launch: Found the Windows boot manager GUID"):
         if expected not in log:
             raise RuntimeError(f"Missing {expected!r} in UefiSeven log\n{log[-600:]}")
+    if args.high_framebuffer:
+        match = re.search(r"FrameBufferBase = ([0-9a-fA-F]+)", log)
+        if match is None or int(match[1], 16) != base:
+            raise RuntimeError("Firmware GOP address did not match the high PCI BAR")
+        print(f"Verified EFI GOP and live PCI BAR at 0x{base:X}")
     print("Secure Boot and WinPE GOP display passed")
 
 
@@ -207,9 +242,12 @@ def main():
     parser.add_argument("cert", type=Path, help="disposable UefiSeven signing certificate (DER)")
     parser.add_argument("--notepad", action="store_true", help="test a --gop-desktop image with Notepad")
     parser.add_argument("--no-vga", action="store_true", help="use only a non-VGA Bochs display without a video ROM")
+    parser.add_argument("--high-framebuffer", action="store_true", help="require the no-VGA fixture with firmware-assigned VRAM above 4 GiB")
     parser.add_argument("--quietboot", action="store_true", help="suppress the boot animation on the temporary disk")
     parser.add_argument("--screenshot", type=Path, help="save the last QEMU screen to a new PPM file")
     args = parser.parse_args()
+    if args.high_framebuffer and not args.no_vga:
+        parser.error("--high-framebuffer requires --no-vga")
     if args.quietboot and not shutil.which("hivexsh"):
         parser.error("--quietboot requires hivexsh (libhivex-bin)")
     if args.screenshot and args.screenshot.exists():

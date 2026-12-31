@@ -2,8 +2,9 @@
 import json
 import subprocess
 import unittest
+from unittest.mock import patch
 
-from smoke_gop import NO_VGA, check_no_vga, qmp
+from smoke_gop import NO_VGA, check_no_vga, high_framebuffer, qmp
 
 
 class DisplayTest(unittest.TestCase):
@@ -24,6 +25,21 @@ class DisplayTest(unittest.TestCase):
     def test_extra_vga(self):
         with self.assertRaisesRegex(RuntimeError, "Expected only"):
             self.check_machine([*NO_VGA, "-device", "VGA"])
+
+    def test_high_address_validation(self):
+        bar = {"bar": 0, "type": "memory", "mem_type_64": True,
+               "address": 0x102000000, "size": 0x1000000}
+        devices = [{"devices": [{"qdev_id": "display0", "regions": [bar]}]}]
+        with patch("smoke_gop.qmp", return_value=devices):
+            self.assertEqual(high_framebuffer(None), 0x102000000)
+            for invalid in ({"address": 0x80000000}, {"address": 0x100000000},
+                            {"mem_type_64": False}, {"size": 4096}):
+                with self.subTest(invalid=invalid):
+                    previous = bar.copy()
+                    bar.update(invalid)
+                    with self.assertRaisesRegex(RuntimeError, "high 64-bit BAR"):
+                        high_framebuffer(None)
+                    bar.update(previous)
 
     def test_standard_vga(self):
         with self.assertRaisesRegex(RuntimeError, "Expected only"):

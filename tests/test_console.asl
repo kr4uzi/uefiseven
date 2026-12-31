@@ -2,8 +2,10 @@
 DefinitionBlock ("", "SSDT", 2, "UEFI7", "U7TEST", 1)
 {
     External (\_SB.UGP7.WMGC, MethodObj)
-    Method (MAIN, 0, Serialized)
+    External (\_SB.UGP7.FBAS, MethodObj)
+    Method (MAIN, 1, Serialized)
     {
+        If (LNotEqual (\_SB.UGP7.FBAS (), Arg0)) { Return (10) }
         Store (Buffer (4100) {}, Local0)
         CreateDWordField (Local0, Zero, YPOS)
         If (\_SB.UGP7.WMGC (One, One, Local0)) { Return (One) }
