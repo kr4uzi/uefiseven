@@ -1,4 +1,5 @@
 Build/
+cache/
 tags/
 compile*.sh
 compile*.bat
