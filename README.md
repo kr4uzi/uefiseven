@@ -19,9 +19,9 @@ framebuffer with its real pitch and color order. VBE/DDC can return a
 validated EDID base block from the selected output. Linear VBE needs the
 visible surface, including scanline padding, to fit below 4 GiB.
 
-If no linear mode fits, UefiSeven can still offer 640×480 planar VGA on
-a supported adapter. This uses the legacy VGA aperture at `0xA0000` and
-leaves the high framebuffer in place. Both VBE tables stay empty. This
+If no linear mode fits, UefiSeven can still offer 640×480 planar VGA
+when `legacy_vga=1` is set. This uses the legacy VGA aperture at `0xA0000`
+and leaves the high framebuffer in place. Both VBE tables stay empty. This
 fallback requires a reserved handler page and active VGA routing. It
 cannot provide high-resolution output or help a GPU without VGA ports.
 
@@ -31,14 +31,14 @@ Windows loader can change resolution independently of the UEFI console.
 If low memory is exhausted, the legacy video ROM location is a fallback
 with a fixed mode table. That fallback cannot track later mode changes.
 
-Windows 7 requests legacy mode 12h for the stop screen. On supported
-adapters the handler programs 640×480, 16-color planar VGA on that
-request. Normal startup with a linear VBE mode keeps the GOP resolution.
-UefiSeven recognizes QEMU standard VGA automatically.
-See [settings](#settings-and-diagnostics) for
-experimental support on other VGA adapters.
+Windows 7 requests legacy mode 12h for the stop screen. By default the
+handler acknowledges that request without touching the hardware, so a
+stop screen is not drawn. It can instead program 640×480, 16-color
+planar VGA through the standard VGA registers. This is experimental and
+off by default, see [settings](#settings-and-diagnostics). UefiSeven has
+no code for a particular graphics adapter or virtual machine.
 
-Int10h handler comes with a macro, when enabled before compiling, that will enable serial console output which can be used to debug the handler itself.
+Assemble the handler with `-DDEBUG` to trace its calls on COM1.
 
 ## Installing Windows 7 x64
 
@@ -82,26 +82,30 @@ handler check only confirms that UefiSeven reached that stage.
 ### Experimental VGA mode 12h
 
 Set `legacy_vga=1` in the existing `[config]` section to try mode 12h
-for crash graphics or a high framebuffer on a physical VGA adapter.
-Leave `force_fakevesa=0` to preserve any existing firmware handler.
-To revert, set `legacy_vga=0` or remove the
-key. Neither setting changes automatic detection of QEMU standard VGA.
+for crash graphics or a high framebuffer. Leave `force_fakevesa=0` to
+preserve any existing firmware handler. To revert, set `legacy_vga=0` or
+remove the key.
 
-Check `Mode 12h candidate` in the log. The opt-in requires one enabled
-PCI VGA decoder, firmware-reported VGA I/O and memory routing, a PCI
-memory range covering the GOP framebuffer, and a handler in reserved
-RAM. If the loader moves the framebuffer or it outgrows that range,
-UefiSeven disables the switch at handoff.
+Check `Mode 12h candidate` in the log. It reads `standard VGA` only with
+one enabled PCI VGA decoder, firmware-reported VGA I/O and memory
+routing, a PCI memory range covering the GOP framebuffer, and a handler
+in reserved RAM. Adapters are judged by these PCI properties alone, not
+by vendor or device ID. If the loader moves the framebuffer or it
+outgrows that range, UefiSeven disables the switch at handoff.
 
-The standard path writes only legacy VGA registers. It relies on the GPU
-already routing VGA output to the monitor. The Cirrus CL-GD5446 also
-needs its extended graphics mode disabled. Only QEMU standard VGA uses
-the Bochs DISPI ports. On the experimental paths, switching to mode 12h
-is a one-way operation intended for a stop screen. Windows can also
-request it during startup, which may leave the display unusable until
-reboot. Try the setting on removable media first.
-Physical GPUs are unverified. Firmware alone cannot supply missing VGA
-hardware or guarantee that the monitor shows the VGA planes.
+The handler writes only the registers of the original IBM VGA
+(miscellaneous output, sequencer, CRTC, graphics and attribute
+controller). It relies on the adapter leaving its high-resolution mode
+when these are programmed and on VGA output reaching the monitor. Many
+adapters need a vendor-specific step for that, which UefiSeven does not
+perform. This includes QEMU's standard VGA and Cirrus devices, where
+the planar picture does not appear. Physical GPUs are unverified.
+
+Switching to mode 12h is a one-way operation intended for a stop screen.
+Afterwards VBE function 02h fails, because standard VGA registers cannot
+restore the firmware's linear mode, and function 03h reports mode 12h.
+Windows can also request mode 12h during startup, which may leave the
+display unusable until reboot. Try the setting on removable media first.
 
 ## Build instructions
 
@@ -152,8 +156,6 @@ mtype -i pe31.img@@1M ::/EFI/Boot/UefiSeven.log
 Look for `UEFISEVEN_WPEINIT_0` on COM1 and a visible command prompt.
 The marker confirms that WinPE ran `startnet.cmd` and `wpeinit` returned zero.
 Score display output separately by checking the prompt and typed text.
-Crash graphics require their own test with a readable, expected stop code
-in a disposable VM. Neither the serial marker nor a working desktop proves it.
 WinPE loads its built-in `msports.inf` to bind the serial port. A missing marker
 can also mean a serial port problem. Use the log to confirm which handler ran.
 For an automated display test, use a fresh disk and an OVMF build with an
@@ -169,50 +171,6 @@ guest vector against the log, compares VBE geometry with QEMU’s screen,
 types into Notepad and checks its Find dialog. With an already signed disk
 and matching pre-enrolled firmware variables, add
 `--secure-boot --vars /path/to/vars.fd` to require `SecureBoot=1`.
-
-To check crash graphics independently, install `python3-hivex` and
-`wimtools` and use the distribution's Python on the same fresh disk.
-
-```sh
-/usr/bin/python3 tests/smoke_pe31_display.py pe31.img --crash-screen --screenshot stop.ppm
-```
-
-This deliberately stops the isolated VM. It enables the Windows keyboard
-crash shortcut only in the temporary copy of the WinPE image. After the
-serial marker, it sends the shortcut to the guest and checks for a
-640×480 frame with the manual crash message and `STOP: 0x000000E2`.
-It does not require a working desktop. The same Secure Boot options apply.
-
-To exercise the additional VGA path with a second controller, run
-
-```sh
-/usr/bin/python3 tests/smoke_pe31_display.py pe31.img --cirrus --crash-screen --screenshot cirrus.ppm
-```
-
-`--cirrus` selects the emulated CL-GD5446 and sets `legacy_vga=1` in
-the temporary disk copy. It checks the selected adapter in the EFI log.
-The loader can select a 24-bit mode on this card. In that case the
-handler withdraws its 32-bit VBE mode. The crash test still requires a
-readable stop screen. Omit `--crash-screen` to test Notepad separately.
-With the VBE tables cleared, the Cirrus desktop test requires a 640×480
-VGA frame and the same visible text and dialog as the linear mode test.
-
-**Framebuffer above 4 GiB.** Stock QEMU 10.0 standard VGA has a 32-bit
-BAR 0. For this test only, build QEMU with
-`PCI_BASE_ADDRESS_MEM_TYPE_64 | PCI_BASE_ADDRESS_MEM_PREFETCH` as the
-flags for [BAR 0 in pci_std_vga_realize](https://github.com/qemu/qemu/blob/v10.0.0/hw/display/vga-pci.c#L253).
-Put that build first on `PATH` and use OVMF 2025.02 with Q35.
-
-```sh
-python3 tests/smoke_pe31_display.py pe31.img --high-vga --screenshot high-desktop.ppm
-/usr/bin/python3 tests/smoke_pe31_display.py pe31.img --high-vga --crash-screen --screenshot high-stop.ppm
-```
-
-Both tests check that the firmware log and QEMU agree on the 64-bit
-BAR address at or above 4 GiB and that all 512 VBE bytes are zero.
-They verify Notepad and the stop screen independently. To exercise a
-nonzero low half on this setup, append `-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=64`
-and `-device pci-testdev,membar=32M` to the QEMU command via a wrapper.
 
 **Hardware limit.** This test passes with QEMU standard VGA and CSM off.
 Use `--no-vga` to repeat it with only a Bochs MMIO display. The stock
@@ -230,8 +188,8 @@ GitHub Actions runs these checks on each pull request.
 
 - `python3 tests/test_int10h.py -v` requires NASM and Python Unicorn 2.1.4.
   It emulates the assembled handler at both addresses, including VBE/DDC,
-  invalid requests, a withdrawn mode, interrupt returns, shared mode 12h
-  register writes, adapter-specific ports and linear mode restoration.
+  invalid requests, a withdrawn mode, interrupt returns, the exact mode 12h
+  register writes and the failing mode set after that switch.
 - `bash tests/test_efi.sh ../edk2` checks the production file, loader and display
   code with mock EFI services and sanitizers on x86-64 Linux. It also checks
   page-zero ownership and vector preservation at handoff and on return when

@@ -68,7 +68,7 @@ cut -c 29- -- "$STEM".disasm \
 # middle column of the input disassembly, then process pairs of nibbles.
 #
 cut -c 11-28 -- "$STEM".disasm \
-| sed -e 's, \+$,,' -e 's/\(..\)/ 0x\1,/g' >"$STEM".bytes
+| sed -e 's, *$,,' -e 's/\(..\)/ 0x\1,/g' >"$STEM".bytes
 
 #
 # Write the output file, recombining the columns. The output should have CRLF

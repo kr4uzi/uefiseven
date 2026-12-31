@@ -8,7 +8,7 @@
 static IVT_ENTRY ivt[256], original;
 static const CHAR16 self[] = L"\\EFI\\Boot\\bootx64.efi";
 static BOOLEAN owned, requested, rejected, probed, launched;
-static BOOLEAN high_gop, handler_page, pci_probed;
+static BOOLEAN high_gop, handler_page;
 
 // The allocation must still request physical zero. Redirect only the
 // subsequent IVT dereference to an ordinary, sanitizer-checked host buffer.
@@ -54,11 +54,7 @@ static EFI_STATUS EFIAPI release(EFI_PHYSICAL_ADDRESS address, UINTN pages) {
 static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE how, EFI_GUID *guid, VOID *key,
                                 UINTN *count, EFI_HANDLE **handles) {
   assert(owned && !launched && how == ByProtocol);
-  if (guid == &gEfiPciIoProtocolGuid) {
-    assert(high_gop && handler_page);
-    pci_probed = TRUE;
-    return EFI_NOT_FOUND;
-  }
+  // Without legacy_vga=1 the PCI bus is never searched for a VGA device.
   assert(guid == &gEfiGraphicsOutputProtocolGuid);
   probed = TRUE;
   return EFI_NOT_FOUND;
@@ -68,7 +64,6 @@ EFI_STATUS __wrap_Launch(CHAR16 *path, VOID (*wait)(BOOLEAN)) {
   const CHAR16 expected[] = L"\\EFI\\Boot\\bootx64.original.efi";
   assert(memcmp(path, expected, sizeof(expected)) == 0);
   assert(requested && !launched && owned == !rejected && !handler_page);
-  assert(pci_probed == high_gop);
   assert(probed == (owned && original.Segment == 0));
   assert(memcmp(&ivt[0x10], &original, sizeof(original)) == 0);
   launched = TRUE;
@@ -114,7 +109,7 @@ static void check(BOOLEAN deny, UINT16 segment) {
   gBS = &services;
   gST = &system;
   rejected = deny;
-  requested = probed = pci_probed = launched = FALSE;
+  requested = probed = launched = FALSE;
   original = ivt[0x10] = (IVT_ENTRY){ .Segment = segment };
   assert(UefiMain(&system, &system) == EFI_ABORTED);
   assert(launched && !owned && memcmp(&ivt[0x10], &original, sizeof(original)) == 0);
@@ -126,7 +121,7 @@ int main(void) {
   check(TRUE, 0);       // An empty vector does not imply ownership.
   check(TRUE, 0x9000);  // Preserve the firmware-owned page and its handler.
   high_gop = TRUE;
-  check(FALSE, 0);      // High GOP without a VGA decoder. Release only the unused handler.
+  check(FALSE, 0);      // High GOP without the VGA opt-in. Release only the unused handler.
   puts("Passed page-zero ownership and INT 10h preservation at handoff.");
   return 0;
 }

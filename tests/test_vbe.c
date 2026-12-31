@@ -49,6 +49,7 @@ typedef struct {
 static EFI_PCI_IO_PROTOCOL pci[2];
 static PCI_TYPE00 devices[2];
 static UINTN pci_count;
+static unsigned pci_lookups;
 static EFI_STATUS pci_status;
 
 static EFI_STATUS EFIAPI read_pci(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL_WIDTH width,
@@ -71,7 +72,7 @@ static EFI_STATUS EFIAPI attributes(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL
 
 static EFI_STATUS EFIAPI get_bar(EFI_PCI_IO_PROTOCOL *io, UINT8 index, UINT64 *supports, VOID **resources) {
   assert(index < 6 && resources);
-  if (index != (devices[io - pci].Hdr.VendorId == 0x1234 ? 0 : 2)) return EFI_UNSUPPORTED;
+  if (index != 2) return EFI_UNSUPPORTED;
   if (EFI_ERROR(bar_status)) return bar_status;
   if (supports) *supports = 0;
   UINT8 *data = AllocatePool(sizeof(bar) + 2);
@@ -104,6 +105,7 @@ static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOI
                                 UINTN *n, EFI_HANDLE **handles) {
   assert(type == ByProtocol);
   if (guid == &gEfiPciIoProtocolGuid) {
+    pci_lookups++;
     if (!pci_count) return EFI_NOT_FOUND;
     *n = pci_count;
     *handles = AllocatePool(*n * sizeof(EFI_HANDLE));
@@ -200,62 +202,18 @@ static void test_layout(UINT32 width, UINT32 height, UINT32 pitch,
   assert(image[0] == 0x90);
 }
 
-#define VGA_PATH_OFFSET (IMAGE_SIZE - EDID_BLOCK_SIZE - 1)
+// Private byte shared by UefiSeven.c and Int10hHandler.asm.
+#define VGA_STATE_OFFSET (IMAGE_SIZE - EDID_BLOCK_SIZE - 1)
+#define VGA_AVAILABLE 1
 
-static UINT8 vga_path(UINT8 *image) {
+static UINT8 vga_state(UINT8 *image) {
   assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_SUCCESS);
-  return image[VGA_PATH_OFFSET];
+  return image[VGA_STATE_OFFSET];
 }
 
+// Mode 12h needs the opt-in, a writable handler and one unambiguous PCI
+// VGA device with routed legacy ranges. No adapter is known by its ID.
 static void test_vga_decoding(void) {
-  OUTPUT d;
-  UINT8 image[IMAGE_SIZE];
-  setup(&d, 1280, 800, 1280);
-  gST->ConsoleOutHandle = &d;
-  assert(PrepareVbeDisplay() == EFI_SUCCESS);
-  assert(!vga_path(image));
-  pci[0].Pci.Read = pci[1].Pci.Read = read_pci;
-  PCI_TYPE00 vga = {
-    .Hdr = { .VendorId = 0x1234, .DeviceId = 0x1111, .ClassCode = {0, 0, 3}, .Command = 3 },
-    .Device = { .Bar = {0x80000008}, .SubsystemVendorID = 0x1af4, .SubsystemID = 0x1100 }
-  };
-  pci_count = 1;
-  devices[0] = vga;
-  assert(vga_path(image) == 1);
-  mLegacyVga = TRUE;
-  assert(vga_path(image) == 1);
-  d.info[0].HorizontalResolution = 1272; // Padded GOP cannot be restored.
-  RefreshVbeMode(NULL, image);
-  assert(!image[VGA_PATH_OFFSET] && !vga_path(image));
-  mLegacyVga = FALSE;
-  d.info[0].HorizontalResolution = 1280;
-  assert(vga_path(image) == 1);
-  d.mode.FrameBufferBase = 0x90000000;
-  RefreshVbeMode(NULL, image);
-  assert(!image[VGA_PATH_OFFSET] && !vga_path(image));
-  d.mode.FrameBufferBase = 0x80000000;
-  devices[0].Hdr.ClassCode[1] = 0x80; // MMIO-only Bochs with the same PCI ID.
-  assert(!vga_path(image));
-  devices[0] = vga;
-  devices[0].Hdr.Command = 2; // No I/O decoding.
-  assert(!vga_path(image));
-  devices[0] = vga;
-  devices[0].Hdr.VendorId = 0x8086;
-  assert(!vga_path(image));
-  devices[0] = devices[1] = vga;
-  pci_status = EFI_DEVICE_ERROR;
-  assert(!vga_path(image));
-  pci_status = EFI_SUCCESS;
-  pci_count = 2;
-  devices[1].Device.Bar[0] = 0x90000008;
-  assert(!vga_path(image)); // Ambiguous legacy port routing.
-  devices[1].Hdr.ClassCode[2] = 0;
-  devices[1].Hdr.ClassCode[1] = 1;
-  assert(!vga_path(image)); // PCI legacy VGA decoder.
-  pci_count = 0;
-}
-
-static void test_generic_vga(void) {
   OUTPUT d;
   UINT8 image[IMAGE_SIZE];
   setup(&d, 1366, 768, 1408);
@@ -275,78 +233,77 @@ static void test_generic_vga(void) {
     .AddrSpaceGranularity = 64, .AddrRangeMin = 0x80000000, .AddrLen = 0x100000 + d.mode.FrameBufferSize
   };
   vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY | EFI_PCI_IO_ATTRIBUTE_VGA_IO;
-  assert(!mLegacyVga && !vga_path(image));
+  // The default leaves the PCI bus alone, whatever is installed.
+  pci_lookups = 0;
+  assert(!mLegacyVga && !vga_state(image) && !pci_lookups);
   mLegacyVga = TRUE;
-  assert(vga_path(image) == 2);
-  assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0000) == EFI_SUCCESS && !image[VGA_PATH_OFFSET]);
+  // The handler cannot record the switch in the locked video ROM area.
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0000) == EFI_SUCCESS && !image[VGA_STATE_OFFSET]);
+  assert(!pci_lookups);
+  assert(vga_state(image) == VGA_AVAILABLE && pci_lookups == 1);
+  devices[0].Hdr.VendorId = devices[0].Hdr.DeviceId = 0xabcd; // No ID is special.
+  assert(vga_state(image) == VGA_AVAILABLE);
   vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY;
-  assert(!vga_path(image));
+  assert(!vga_state(image));
   vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_IO_16;
-  assert(!vga_path(image));
+  assert(!vga_state(image));
   vga_attributes |= EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY;
-  assert(vga_path(image) == 2);
+  assert(vga_state(image) == VGA_AVAILABLE);
   RefreshVbeMode(NULL, image);
-  assert(image[VGA_PATH_OFFSET] == 2); // Generic VGA accepts padded GOP surfaces.
+  assert(image[VGA_STATE_OFFSET] == VGA_AVAILABLE); // Padded GOP surfaces are fine.
   // A loader can switch to a 24-bit pixel mask. Withhold the 32-bit
   // VBE tables, but keep the verified VGA route for a later stop.
   d.info[0].PixelFormat = PixelBitMask;
   RefreshVbeMode(NULL, image);
-  assert(image[VGA_PATH_OFFSET] == 2);
+  assert(image[VGA_STATE_OFFSET] == VGA_AVAILABLE);
   for (UINTN i = 0; i < VBE_ENTRY_OFFSET; i++) assert(!image[i]);
   d.info[0].PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
-  assert(vga_path(image) == 2);
+  assert(vga_state(image) == VGA_AVAILABLE);
   d.info[0].PixelFormat = PixelBltOnly;
   RefreshVbeMode(NULL, image);
-  assert(!image[VGA_PATH_OFFSET]);
+  assert(!image[VGA_STATE_OFFSET]);
   d.info[0].PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
-  assert(vga_path(image) == 2);
+  assert(vga_state(image) == VGA_AVAILABLE);
   d.mode.FrameBufferSize++;
   RefreshVbeMode(NULL, image);
-  assert(!image[VGA_PATH_OFFSET]); // Loader's surface now exceeds the selected BAR.
+  assert(!image[VGA_STATE_OFFSET]); // Loader's surface now exceeds the selected BAR.
   d.mode.FrameBufferSize--;
   attributes_status = EFI_DEVICE_ERROR;
-  assert(!vga_path(image));
+  assert(!vga_state(image));
   attributes_status = EFI_SUCCESS;
   bar_status = EFI_OUT_OF_RESOURCES;
-  assert(!vga_path(image));
+  assert(!vga_state(image));
   bar_status = EFI_SUCCESS;
   bar.ResType = ACPI_ADDRESS_SPACE_TYPE_IO;
-  assert(!vga_path(image));
+  assert(!vga_state(image));
   bar.ResType = ACPI_ADDRESS_SPACE_TYPE_MEM;
   bar.AddrLen--; // Last byte of the padded framebuffer lies outside the BAR.
-  assert(!vga_path(image));
+  assert(!vga_state(image));
   bar.AddrLen++;
   devices[0].Hdr.Command = 1;
-  assert(!vga_path(image));
-  devices[0].Hdr.Command = 2;
-  assert(!vga_path(image));
+  assert(!vga_state(image));
+  devices[0].Hdr.Command = 2; // No I/O decoding.
+  assert(!vga_state(image));
   devices[0].Hdr.Command = 3;
-  devices[0].Hdr.ClassCode[1] = 0x80;
-  assert(!vga_path(image));
+  devices[0].Hdr.ClassCode[1] = 0x80; // Display controller without VGA ports.
+  assert(!vga_state(image));
   devices[0].Hdr.ClassCode[1] = 0;
+  pci_status = EFI_DEVICE_ERROR;
+  assert(!vga_state(image));
+  pci_status = EFI_SUCCESS;
   devices[1] = devices[0];
   pci_count = 2;
-  assert(!vga_path(image));
+  assert(!vga_state(image)); // Ambiguous legacy port routing.
+  devices[1].Hdr.ClassCode[2] = 0;
+  devices[1].Hdr.ClassCode[1] = 1;
+  assert(!vga_state(image)); // PCI legacy VGA decoder.
+  devices[1].Hdr.Command = 2;
+  assert(vga_state(image) == VGA_AVAILABLE); // A second device that decodes no ports.
   pci_count = 1;
-  assert(vga_path(image) == 2);
+  assert(vga_state(image) == VGA_AVAILABLE);
   d.mode.FrameBufferBase = 0x90000000;
   RefreshVbeMode(NULL, image);
-  assert(!image[VGA_PATH_OFFSET] && !vga_path(image));
-  d.mode.FrameBufferBase = 0x80100000;
-  devices[0].Hdr.VendorId = 0x1013;
-  devices[0].Hdr.DeviceId = 0x00b8;
-  assert(vga_path(image) == 3);
-  d.info[0].PixelFormat = PixelBitMask;
-  d.mode.FrameBufferBase += 4096;
-  RefreshVbeMode(NULL, image);
-  assert(!image[VGA_PATH_OFFSET]); // Withdraw both on a changed aperture.
-  d.mode.FrameBufferBase -= 4096;
-  d.info[0].PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
-  devices[0].Hdr.DeviceId = 0x00a0;
-  assert(vga_path(image) == 2); // Other Cirrus chips get only standard VGA.
-  devices[0].Hdr.VendorId = 0x1234;
-  devices[0].Hdr.DeviceId = 0x1111;
-  assert(!vga_path(image)); // A rejected QEMU device must not fall through.
+  assert(!image[VGA_STATE_OFFSET] && !vga_state(image));
   mLegacyVga = FALSE;
   pci_count = 0;
 }
@@ -361,8 +318,8 @@ static void test_high_framebuffer(void) {
     .Pci.Read = read_pci, .Attributes = attributes, .GetBarAttributes = get_bar
   };
   devices[0] = (PCI_TYPE00){
-    .Hdr = { .VendorId = 0x1234, .DeviceId = 0x1111, .ClassCode = {0, 0, 3}, .Command = 3 },
-    .Device = { .Bar = {0x0200000c, 1}, .SubsystemVendorID = 0x1af4, .SubsystemID = 0x1100 }
+    .Hdr = { .VendorId = 0x8086, .DeviceId = 0x0412, .ClassCode = {0, 0, 3}, .Command = 3 },
+    .Device.Bar = {0, 0, 0x0200000c, 1}
   };
   bar = (EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR){
     .Desc = ACPI_ADDRESS_SPACE_DESCRIPTOR, .Len = sizeof(bar) - 3, .ResType = ACPI_ADDRESS_SPACE_TYPE_MEM,
@@ -376,41 +333,35 @@ static void test_high_framebuffer(void) {
   d.base[1] = d.base[0];
   assert(PrepareVbeDisplay() == EFI_SUCCESS && d.mode.Mode == 0);
   assert(!CanDescribeVbeMode() && GopFrameFits(MAX_UINT64));
+  // Neither linear VBE nor, without the opt-in, planar VGA.
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
+  mLegacyVga = TRUE;
   assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0000) == EFI_UNSUPPORTED);
-  assert(vga_path(image) == 1);
+  assert(vga_state(image) == VGA_AVAILABLE);
   assert(!memcmp(image, (UINT8[512]){0}, 512)); // Never advertise 0x02000000.
   assert(set_mode(&d.gop, 1) == EFI_SUCCESS);
   RefreshVbeMode(NULL, image);
-  assert(image[VGA_PATH_OFFSET] == 1 && !memcmp(image, (UINT8[512]){0}, 512));
+  assert(image[VGA_STATE_OFFSET] == VGA_AVAILABLE && !memcmp(image, (UINT8[512]){0}, 512));
   d.mode.FrameBufferBase += 0x100000000ULL; // Same low bits, different adapter address.
   RefreshVbeMode(NULL, image);
-  assert(!image[VGA_PATH_OFFSET]);
+  assert(!image[VGA_STATE_OFFSET]);
   d.mode.FrameBufferBase = 0x02000000; // Do not partially populate a missing controller table.
   RefreshVbeMode(NULL, image);
   assert(!memcmp(image, (UINT8[512]){0}, 512));
 
   d.mode.FrameBufferBase = d.base[0];
-  devices[0].Device.Bar[1] = 2;
-  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
-  devices[0].Device.Bar[1] = 1;
   vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY;
   assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
   vga_attributes |= EFI_PCI_IO_ATTRIBUTE_VGA_IO;
   // A 64-bit BAR can still be assigned below 4 GiB. Prefer linear VBE.
-  devices[0].Device.Bar[1] = 0;
-  d.mode.FrameBufferBase = 0x02000000;
-  assert(vga_path(image) == 1 && ((VBE_MODE_INFO *)(image + 256))->LfbAddress == 0x02000000);
-  devices[0].Device.Bar[1] = 1;
-  d.mode.FrameBufferBase = d.base[0];
+  bar.AddrRangeMin = d.mode.FrameBufferBase = 0x02000000;
+  assert(vga_state(image) == VGA_AVAILABLE);
+  assert(((VBE_MODE_INFO *)(image + 256))->LfbAddress == 0x02000000);
+  bar.AddrRangeMin = d.mode.FrameBufferBase = d.base[0];
   devices[0].Hdr.ClassCode[1] = 0x80;
   assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
   devices[0].Hdr.ClassCode[1] = 0;
-  devices[0].Hdr.VendorId = 0x8086;
-  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
-  mLegacyVga = TRUE;
-  assert(vga_path(image) == 2);
-  RefreshVbeMode(NULL, image);
-  assert(image[VGA_PATH_OFFSET] == 2 && !memcmp(image, (UINT8[512]){0}, 512));
+  assert(vga_state(image) == VGA_AVAILABLE);
   bar.AddrLen = MAX_UINT64;
   assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000) == EFI_UNSUPPORTED);
   d.mode.FrameBufferBase = MAX_UINT64 - 1;
@@ -584,7 +535,6 @@ int main(void) {
   test_layout(1024, 768, 1088, PixelBlueGreenRedReserved8BitPerColor, 16, 0);
   checksum();
   test_vga_decoding();
-  test_generic_vga();
   test_high_framebuffer();
   test_outputs();
   test_console_splitter();
