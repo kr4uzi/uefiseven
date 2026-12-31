@@ -244,7 +244,12 @@ static void mirror_desktop(PVOID block, Dib *native, Frame *frame)
         return;
     }
     memset(native->pixels, 0, (size_t)fw * fh * 4);
-    SetStretchBltMode(native->dc, COLORONCOLOR);
+    if (w < width || h < height) {
+        SetStretchBltMode(native->dc, HALFTONE);
+        SetBrushOrgEx(native->dc, 0, 0, NULL);
+    } else {
+        SetStretchBltMode(native->dc, COLORONCOLOR);
+    }
     BOOL first = TRUE;
     while (GetSystemMetrics(SM_CXSCREEN) == width && GetSystemMetrics(SM_CYSCREEN) == height) {
         if (!paint_desktop(desktop.dc, width, height))

@@ -213,11 +213,15 @@ def exercise(vm, work, notepad, no_vga, high=False, expected=None):
         if high and high_framebuffer(vm, minimum) != base:
             raise RuntimeError("Framebuffer BAR moved during desktop rendering")
         return base
-    screen(vm, ppm, lambda s: "system32>" in s and "6.1.7601" not in s and "starting windows" not in s, expected=expected)
+    # OCR sometimes inserts spaces inside narrow console glyphs.
+    def compact(s):
+        return re.sub(r"\s+", "", s)
+    screen(vm, ppm, lambda s: "system32>" in compact(s) and "6.1.7601" not in compact(s)
+           and "starting windows" not in s, expected=expected)
     for key in ("v", "e", "r", "ret"):
         press(vm, key)
-    screen(vm, ppm, lambda s: "system32>ver" in s and "microsoft windows" in s
-           and "6.1.7601" in s and s.count("system32>") >= 2, expected=expected)
+    screen(vm, ppm, lambda s: "system32>ver" in compact(s) and "microsoftwindows" in compact(s)
+           and "6.1.7601" in compact(s) and compact(s).count("system32>") >= 2, expected=expected)
     if high and high_framebuffer(vm, minimum) != base:
         raise RuntimeError("Framebuffer BAR moved during console rendering")
     return base
