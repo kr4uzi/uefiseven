@@ -13,7 +13,7 @@ run_test() {
     shift 2
     gcc -std=gnu11 -Wall -Werror -fshort-wchar -ffunction-sections -fdata-sections \
         -I"$edk/MdePkg/Include/X64" -I"$edk/MdePkg/Include" -I"$src" \
-        -I"$edk/OvmfPkg/Include" -I"$edk/UefiCpuPkg/Include" -I"$edk/SignedCapsulePkg/Include" \
+        -I"$edk/OvmfPkg/Include" -I"$edk/SignedCapsulePkg/Include" \
         -IIntelFrameworkPkg/Include -IUefiSevenPkg/Include \
         -include "$tmp/AutoGen.h" -Wl,--gc-sections -fsanitize=address,undefined \
         -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie \

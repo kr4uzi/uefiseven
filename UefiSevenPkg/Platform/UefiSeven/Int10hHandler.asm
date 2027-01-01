@@ -1,7 +1,7 @@
 ;------------------------------------------------------------------------------
 ; @file
-; Provide the firmware's linear mode to the Windows 7 VGA driver.
-; On request it can also program standard VGA mode 12h for stop screens.
+; Provide the firmware's linear mode to the Windows 7 VGA driver. If that
+; mode cannot be described, it can program standard VGA mode 12h instead.
 ;
 ; Adapted from VbeShim.asm from the Qemu project.
 ;
@@ -33,25 +33,73 @@
 BITS 16
 ORG 0
 
-; Values of VgaState, shared with UefiSeven.c. The EFI application stores
-; VGA_AVAILABLE only after checking that legacy VGA ports are routed and
-; that this image is in writable RAM.
-%define VGA_OFF        0     ; never touch VGA ports
-%define VGA_AVAILABLE  1     ; mode 12h may be programmed
-%define VGA_PLANAR     2     ; mode 12h is active, linear mode is gone
+; The current video mode of the BIOS data area, 0040:0049. It is the only
+; memory this handler writes besides the caller's buffers. The image itself
+; is never modified, so it also works from the read-only video ROM area.
+%define BDA_SEGMENT     0x40
+%define BDA_VIDEO_MODE  0x49
+
+; The record in which the EFI application describes the display. The layout
+; is shared with VBE_RECORD in UefiSeven.h. All 16 bytes add up to RECORD_SUM.
+%define RECORD_WIDTH         0
+%define RECORD_HEIGHT        2
+%define RECORD_SCAN_LINE     4              ; bytes per scan line
+%define RECORD_FRAMEBUFFER   6              ; physical address, 32 bits
+%define RECORD_VIDEO_MEMORY  10             ; in units of 64 KiB
+%define RECORD_FLAGS         12
+%define RECORD_SIZE          16
+%define RECORD_SUM           0x5a
+%define RECORD_MODE          0x01           ; the linear mode is offered
+%define RECORD_BGR           0x02           ; blue is the lowest byte of a pixel
+%define RECORD_MODE_12H      0x04           ; mode 12h may be programmed
+
+; Fields of the VBE controller and mode blocks that come from the record.
+%define INFO_MODE_LIST       0x0e
+%define INFO_VIDEO_MEMORY    0x12
+%define MODE_SCAN_LINE       0x10
+%define MODE_WIDTH           0x12
+%define MODE_HEIGHT          0x14
+%define MODE_RED_POSITION    0x20
+%define MODE_BLUE_POSITION   0x24
+%define MODE_FRAMEBUFFER     0x28
+%define MODE_LINEAR          0x32           ; scan line, then masks as from 0x1f
+%define MODE_LINEAR_RED      0x37
+%define MODE_LINEAR_BLUE     0x3b
 
 
+; The EFI application fills both blocks when it installs the handler. The
+; controller block lists no mode and the mode block has no geometry.
 VbeInfo:
-TIMES 256 nop             ; this will be filled in by the efi shim
+TIMES 256 nop
 
 
 VbeModeInfo:
-TIMES 256 nop             ; this will be filled in by the efi shim
+TIMES 256 nop
+
+
+; The record, and the pointer through which the handler reads it. The EFI
+; application writes the record for the last time when boot services end. The
+; video ROM area is write-protected by then. A handler there is pointed to
+; 0040:00F0 instead and the bytes here stay zero. The offsets up to the entry
+; are shared with UefiSeven.h.
+Record:
+TIMES RECORD_SIZE db 0
+RecordPointer:
+dw 0, 0                   ; offset, segment
 
 
 InterruptHandlerEntry:
   ; http://wiki.osdev.org/BIOS#Common_functions
+  ; BP holds the record's flags until Leave. DS is the BIOS data area unless
+  ; a function loads the record pointer. SI is free and strings move upwards.
+  push       ds
+  push       si
+  push       bp
+  push       BDA_SEGMENT
+  pop        ds
+  cld
   DebugLog   StrEntry
+  call       LoadRecord
 
   cmp        ah, 0x00
   je         SetLegacyMode
@@ -60,19 +108,19 @@ InterruptHandlerEntry:
   cmp        ah, 0x4f
   jne        Return
 
-  ; The EFI handoff withdraws VBE if the final GOP surface is unusable.
-  test       byte [cs:VbeModeInfo], 1
-  jz         Unsupported
   cmp        al, 0x00
   je         GetInfo
-  cmp        al, 0x01
-  je         GetModeInfo
-  cmp        al, 0x02
-  je         SetMode
   cmp        al, 0x03
   je         GetMode
   cmp        al, 0x15
   je         ReadEdid
+  ; Without the linear mode, no mode can be queried or set.
+  test       bp, RECORD_MODE
+  jz         Unsupported
+  cmp        al, 0x01
+  je         GetModeInfo
+  cmp        al, 0x02
+  je         SetMode
   jmp        Unsupported
 
 
@@ -87,10 +135,19 @@ GetInfo:
   ;   the optional OemData half is left untouched.
   DebugLog   StrGetInfo
 
-  push       si
   mov        si, VbeInfo
   mov        ax, 256
-  jmp        CopyOut
+  call       CopyOut
+  jc         Unsupported
+  ; The list pointer of the image names the terminator that follows the one
+  ; mode number. Stepping back to the number offers the mode.
+  test       bp, RECORD_MODE
+  jz         Success
+  sub        word [es:di + INFO_MODE_LIST], 2
+  lds        si, [cs:RecordPointer]
+  mov        ax, [si + RECORD_VIDEO_MEMORY]
+  mov        [es:di + INFO_VIDEO_MEMORY], ax
+  jmp        Success
 
 
 GetModeInfo:
@@ -100,20 +157,45 @@ GetModeInfo:
   ;   ES:DI = pointer to VESA_BIOS_EXTENSIONS_MODE_INFORMATION_BLOCK buffer
   DebugLog   StrGetModeInfo
 
-  ; Validate before saving registers. Both exits use the original IRET frame.
   cmp        cx, 0x00f1
   je         .known
   cmp        cx, 0x40f1   ; callers may include the linear framebuffer bit
   jne        Unsupported
 .known:
-  push       si
   mov        si, VbeModeInfo
   mov        ax, 256
-  ; fall through
+  call       CopyOut
+  jc         Unsupported
+  ; Complete the caller's copy with the geometry of the record.
+  lds        si, [cs:RecordPointer]
+  mov        ax, [si + RECORD_WIDTH]
+  mov        [es:di + MODE_WIDTH], ax
+  mov        ax, [si + RECORD_HEIGHT]
+  mov        [es:di + MODE_HEIGHT], ax
+  mov        ax, [si + RECORD_SCAN_LINE]
+  mov        [es:di + MODE_SCAN_LINE], ax
+  mov        [es:di + MODE_LINEAR], ax
+  mov        ax, [si + RECORD_FRAMEBUFFER]
+  mov        [es:di + MODE_FRAMEBUFFER], ax
+  mov        ax, [si + RECORD_FRAMEBUFFER + 2]
+  mov        [es:di + MODE_FRAMEBUFFER + 2], ax
+  mov        ax, 0x1000   ; AL = red position, AH = blue position
+  test       bp, RECORD_BGR
+  jz         .masks
+  xchg       al, ah
+.masks:
+  ; Legacy clients may use the original direct-color fields for linear modes.
+  mov        [es:di + MODE_RED_POSITION], al
+  mov        [es:di + MODE_BLUE_POSITION], ah
+  mov        [es:di + MODE_LINEAR_RED], al
+  mov        [es:di + MODE_LINEAR_BLUE], ah
+  jmp        Success
+
 
 CopyOut:
-  ; Copy AX bytes from CS:SI to the caller's ES:DI and return the status.
-  ; The caller's SI is on the stack. A block that does not fit is not written.
+  ; Copy AX bytes from CS:SI to the caller's ES:DI.
+  ; Outputs:
+  ;   CF    = set if the block does not fit. Nothing is written then.
   push       cx
   push       dx
   mov        cx, ax
@@ -125,15 +207,12 @@ CopyOut:
   add        ax, dx       ; and must not wrap the real mode address space
   jc         .done
   push       di
-  cld
   rep cs movsb            ; leaves CF clear
   pop        di
 .done:
   pop        dx
   pop        cx
-  pop        si
-  jc         Unsupported
-  jmp        Success
+  ret
 
 
 SetMode:
@@ -153,7 +232,7 @@ SetMode:
   cmp        ax, 0x40f1
   jne        Unsupported
   ; Standard VGA registers cannot bring the firmware's linear mode back.
-  cmp        byte [cs:VgaState], VGA_PLANAR
+  call       IsPlanar
   je         Unsupported
   jmp        Success
 
@@ -164,15 +243,59 @@ GetMode:
   ;   BX    = current mode
   DebugLog   StrGetMode
 
+  call       IsPlanar
+  je         .planar
+  ; Without a mode, the firmware's display mode has no VBE number.
+  test       bp, RECORD_MODE
+  jz         Unsupported
   mov        bx, 0x40f1
-  cmp        byte [cs:VgaState], VGA_PLANAR
-  jne        Success
+  jmp        Success
+.planar:
   mov        bx, 0x12
   jmp        Success
 
 
+IsPlanar:
+  ; Outputs:
+  ;   ZF    = set if mode 12h is armed and is the current video mode
+  mov        si, bp
+  not        si
+  test       si, RECORD_MODE_12H
+  jnz        .done
+  cmp        byte [BDA_VIDEO_MODE], 0x12
+.done:
+  ret
+
+
+LoadRecord:
+  ; Outputs:
+  ;   BP    = flags of the record, or zero if its bytes do not add up. The
+  ;           handler then offers no mode and leaves mode 12h alone.
+  ;           Only the low byte holds flags.
+  push       ax
+  push       cx
+  push       ds
+  lds        si, [cs:RecordPointer]
+  mov        cx, RECORD_SIZE
+  mov        ah, RECORD_SUM
+.sum:
+  lodsb
+  sub        ah, al
+  loop       .sum         ; keeps ZF of the last subtraction
+  mov        bp, [si + RECORD_FLAGS - RECORD_SIZE]
+  pop        ds
+  jz         .done
+  xor        bp, bp
+  DebugLog   StrDamagedRecord
+.done:
+  pop        cx
+  pop        ax
+  ret
+
+
 ReadEdid:
   ; VBE/DDC 4F15h. Only the selected GOP's cached base block is available.
+  ; It describes the monitor and does not depend on the mode list.
   ; Inputs:
   ;   BL    = 0 report capabilities, 1 read EDID
   ;   CX    = controller, DX = EDID block number
@@ -193,7 +316,6 @@ ReadEdid:
   jne        Unsupported
   cmp        word [cs:EdidBlock + 6], 0x00ff
   jne        Unsupported
-  push       si
   mov        si, EdidBlock
   mov        cx, 128
   xor        al, al
@@ -201,7 +323,6 @@ ReadEdid:
   add        al, [cs:si]
   inc        si
   loop       .checksum    ; restores CX to zero
-  pop        si
   test       al, al
   jnz        Unsupported
 
@@ -216,10 +337,11 @@ ReadEdid:
   mov        ax, es
   or         ax, di
   jz         Unsupported  ; null destination
-  push       si
   mov        si, EdidBlock
   mov        ax, 128
-  jmp        CopyOut
+  call       CopyOut
+  jc         Unsupported
+  jmp        Success
 
 
 SetLegacyMode:
@@ -238,15 +360,12 @@ SetLegacyMode:
   cmp        al, 0x12
   jne        Return
   mov        al, 0x20
-  cmp        byte [cs:VgaState], VGA_OFF
-  je         Return
+  test       bp, RECORD_MODE_12H
+  jz         Return
 
   pusha
-  push       ds
   push       cs
   pop        ds
-  cld
-  mov        byte [VgaState], VGA_PLANAR
 
   ; Only registers of the original IBM VGA are written. BOOTVID then
   ; loads the palette and draws at A000:0000, 80 bytes per scanline.
@@ -283,7 +402,10 @@ SetLegacyMode:
   mov        al, 0x20     ; show the picture again
   out        dx, al
 
+  push       BDA_SEGMENT
   pop        ds
+  mov        byte [BDA_VIDEO_MODE], 0x12
+
   popa
   jmp        Return
 
@@ -320,17 +442,23 @@ Mode12Registers:
 Success:
   mov        ax, 0x004f
   DebugLog   StrSuccess
-  iret
+  jmp        Leave
 
 
 Unsupported:
   mov        ax, 0x014f
   DebugLog   StrUnsupported
-  iret
+  jmp        Leave
 
 
 Return:
   DebugLog   StrReturn
+  ; fall through
+
+Leave:
+  pop        bp
+  pop        si
+  pop        ds
   iret
 
 
@@ -342,7 +470,6 @@ SerialPrint:
   push       ds
   push       cs
   pop        ds
-  cld
   mov        di, si
   mov        si, .setup
   mov        cx, (.setupEnd - .setup) / 2
@@ -393,11 +520,10 @@ StrSetLegacyMode:  db 'SetLegacyMode', 0x0a, 0
 StrSuccess:        db 'Success', 0x0a, 0
 StrUnsupported:    db 'Unsupported', 0x0a, 0
 StrReturn:         db 'Return', 0x0a, 0
+StrDamagedRecord:  db 'DamagedRecord', 0x0a, 0
 %endif
 
-; The EFI application fills the private VGA state and EDID at the end of
-; both release and debug images. Neither belongs to a public VBE table.
-VgaState:
-db VGA_OFF
+; The EFI application fills the EDID at the end of both release and debug
+; images. It does not belong to a public VBE table.
 EdidBlock:
 times 128 db 0

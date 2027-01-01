@@ -11,6 +11,14 @@ import subprocess
 import tempfile
 import time
 
+# Fixed places in the handler image, shared with Int10hHandler.asm and
+# UefiSeven.h: the display record, the far pointer to the record in use and
+# the entry. The 16 bytes of an intact record add up to RECORD_SUM.
+IMAGE_RECORD = 0x200
+RECORD_POINTER = 0x210
+ENTRY = 0x214
+RECORD_SUM = 0x5a
+
 
 def qmp(vm, command, **args):
     vm.stdin.write(json.dumps({"execute": command, "arguments": args}) + "\n")
@@ -46,11 +54,12 @@ def check_bochs(vm):
         raise RuntimeError(f"Expected a single non-VGA Bochs display, got {displays!r}")
 
 
-def read_screen(ppm, compact=False):
+def read_screen(ppm, compact=False, crop="512x360+0+0"):
     # English WinPE opens cmd, Notepad and Find at the top left. Only
     # enlarge the small system font for OCR. Keep the full guest screenshot.
     gray = subprocess.check_output([shutil.which("magick") or "convert", ppm, "-colorspace", "gray",
-                                    "-crop", "512x360+0+0", "-resize", "300%", "+repage", "pgm:-"], timeout=10)
+                                    *(["-crop", crop] if crop else []), "-resize", "300%", "+repage", "pgm:-"],
+                                   timeout=10)
     # At 640x480 the two title bars are close enough that sparse text
     # detection skips the inactive Notepad title behind the Find dialog.
     text = subprocess.check_output(["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6" if compact else "11"],
@@ -82,13 +91,29 @@ def exercise(vm, work, no_vga):
         return monitor_words(raw, count)
 
     offset, segment = read_words(0x40, 2)
-    if offset != 512 or not segment:
+    if offset != ENTRY or not segment:
         qmp(vm, "screendump", filename=str(ppm))
         raise RuntimeError(f"Unexpected INT 10h handler at {segment:04X}:{offset:04X}")
     address = f"{segment:04X}:{offset:04X}"
-    # VBE mode information starts at +256. Compare its pitch and resolution
-    # to the actual scanout after the Windows loader has had a chance to switch.
-    pitch, width, height = read_words((segment << 4) + 256 + 16, 3)
+    # The handler reads the display record through the pointer in its image.
+    # It names the handler's reserved page, or 0040:00F0 if the handler had to
+    # go to the video ROM area. What else is at 0040:00F0 says nothing here:
+    # the firmware may leave any bytes there. test_handoff.c checks that they
+    # are not touched.
+    image = segment << 4
+    record_offset, record_segment = read_words(image + RECORD_POINTER, 2)
+    location = (record_segment << 4) + record_offset
+    if location != (0x4f0 if image == 0xc0000 else image + IMAGE_RECORD):
+        qmp(vm, "screendump", filename=str(ppm))
+        raise RuntimeError(f"Unexpected display record at {record_segment:04X}:{record_offset:04X}")
+    # With Windows running, the record must be intact and offer the linear
+    # mode. Compare its pitch and resolution to the actual scanout after the
+    # Windows loader has had a chance to switch.
+    record = read_words(location, 8)
+    width, height, pitch = record[:3]
+    if sum(struct.pack("<8H", *record)) & 255 != RECORD_SUM or not record[6] & 1:
+        qmp(vm, "screendump", filename=str(ppm))
+        raise RuntimeError(f"Display record at {location:#x}: " + struct.pack("<8H", *record).hex())
     qmp(vm, "screendump", filename=str(ppm))
     with ppm.open("rb") as stream:
         stream.readline()
@@ -125,6 +150,30 @@ def exercise(vm, work, no_vga):
     return address
 
 
+def qemu_command(code, no_vga=False, secure_boot=False):
+    # Run in a directory holding pe.img and vars.fd. COM1 goes to ./serial.
+    video = ["-vga", "std"]
+    if no_vga:
+        video = ["-vga", "none", "-device", "bochs-display,id=bochs,romfile="]
+    cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg,smm=on", "-cpu", "Nehalem",
+           "-m", "1536", "-smp", "2", "-no-reboot", "-nic", "none", *video,
+           "-display", "none", "-qmp", "stdio", "-serial", "file:serial", "-serial", "file:com2",
+           "-drive", f"if=pflash,format=raw,readonly=on,file={code.resolve()}",
+           "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "if=ide,format=raw,file=pe.img"]
+    if secure_boot:
+        cmd += ["-global", "driver=cfi.pflash01,property=secure,value=on"]
+    return cmd
+
+
+def stop(vm):
+    if vm.poll() is None:
+        try:
+            vm.communicate('{"execute":"quit"}\n', timeout=10)
+        except subprocess.TimeoutExpired:
+            vm.kill()
+            vm.communicate()
+
+
 def run(args, work):
     disk = work / "pe.img"
     shutil.copyfile(args.disk, disk)
@@ -132,26 +181,12 @@ def run(args, work):
     log = ["mtype", "-i", f"{disk}@@1M", "::/EFI/Boot/UefiSeven.log"]
     if subprocess.run(log, capture_output=True).returncode == 0:
         raise ValueError("Use a fresh disk without an old UefiSeven.log")
-    video = ["-vga", "std"]
-    if args.no_vga:
-        video = ["-vga", "none", "-device", "bochs-display,id=bochs,romfile="]
-    cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg,smm=on", "-cpu", "Nehalem",
-           "-m", "1536", "-smp", "2", "-no-reboot", "-nic", "none", *video,
-           "-display", "none", "-qmp", "stdio", "-serial", "file:serial", "-serial", "file:com2",
-           "-drive", f"if=pflash,format=raw,readonly=on,file={args.code.resolve()}",
-           "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "if=ide,format=raw,file=pe.img"]
-    if args.secure_boot:
-        cmd += ["-global", "driver=cfi.pflash01,property=secure,value=on"]
+    cmd = qemu_command(args.code, args.no_vga, args.secure_boot)
     with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
         try:
             address = exercise(vm, work, args.no_vga)
         finally:
-            if vm.poll() is None:
-                try:
-                    vm.communicate('{"execute":"quit"}\n', timeout=10)
-                except subprocess.TimeoutExpired:
-                    vm.kill()
-                    vm.communicate()
+            stop(vm)
             if (work / "screen.ppm").exists():
                 with args.screenshot.open("xb") as output:
                     output.write((work / "screen.ppm").read_bytes())
@@ -160,8 +195,8 @@ def run(args, work):
                 "Pre-boot Int10h sanity check success", "Launch: Found the Windows boot manager GUID"]
     if args.secure_boot:
         expected.append("SecureBoot=1")
-    # Mode 12h is opt-in and this test never sets legacy_vga=1.
-    expected.append("Mode 12h candidate: disabled")
+    # QEMU maps this framebuffer below 4 GiB, so mode 12h is never armed.
+    expected.append("Video plan: linear VBE mode")
     for line in expected:
         if line.lower() not in data.lower():
             raise RuntimeError(f"Missing {line!r} from UefiSeven.log\n{data[-800:]}")

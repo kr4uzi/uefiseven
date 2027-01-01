@@ -38,34 +38,63 @@ EFI_LOADED_IMAGE_PROTOCOL   *mUefiSevenImageInfo  = NULL;
 BOOLEAN                     mVerboseMode          = FALSE;
 BOOLEAN                     mSkipErrors           = FALSE;
 BOOLEAN                     mForceFakeVesa        = FALSE;
-BOOLEAN                     mLegacyVga            = FALSE;
+FRAMEBUFFER_ABOVE_4G        mFramebufferAbove4g   = FramebufferPrompt;
 BOOLEAN                     mLogToFile            = FALSE;
 CHAR16                      *mEfiFilePath         = NULL;
 EFI_FILE_HANDLE             mVolumeRoot           = NULL;
 EFI_FILE_HANDLE             mLogFileHandle        = NULL;
+// What the handler's record says. Leaving boot services can only reduce it.
+VIDEO_PLAN                  mVideoPlan            = VideoNone;
 
 
-STATIC_ASSERT (sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO) == VBE_ENTRY_OFFSET, "Wrong INT 10h entry");
+STATIC_ASSERT (sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO) == VBE_RECORD_OFFSET, "Wrong record offset");
 STATIC_ASSERT (sizeof (INT10H_HANDLER) > VBE_ENTRY_OFFSET + EDID_BLOCK_SIZE, "Missing INT 10h code");
 STATIC_ASSERT (sizeof (INT10H_HANDLER) <= EFI_PAGE_SIZE, "Handler must fit in one low memory page");
+STATIC_ASSERT (sizeof (VBE_RECORD) == 16, "Record must fill the area at 0040:00F0");
+STATIC_ASSERT (OFFSET_OF (VBE_RECORD, Flags) == 12, "Record differs from Int10hHandler.asm");
 
 
-STATIC
-VOID
-FillVbeMode (
-  IN OUT VBE_INFO  *VbeInfoFull
-  );
+// The intra-application communication area of the BIOS data area,
+// 0040:00F0. It holds the VBE_RECORD only if the handler is in the video
+// ROM area, which is write-protected when boot services end. Page zero
+// stays writable and Windows copies it together with the INT 10h vector.
+// That nothing else uses these bytes is an assumption.
+#define BDA_VBE_RECORD      0x4F0
+#define BDA_VBE_RECORD_FAR  0x004000F0
 
+// The current video mode of the BIOS data area, 0040:0049. The handler
+// stores 12h there. Until then it holds the conventional value for a mode
+// without a legacy BIOS number, such as the firmware's linear mode.
+#define BDA_VIDEO_MODE   0x449
+#define VIDEO_MODE_NONE  0xFF
 
-// Shared with Int10hHandler.asm. The private byte precedes the EDID block.
-// The handler itself stores a third value once mode 12h is active.
-#define VGA_STATE      (sizeof (INT10H_HANDLER) - EDID_BLOCK_SIZE - 1)
-#define VGA_OFF        0
-#define VGA_AVAILABLE  1
+// Windows runs INT 10h code on a copy of low memory that holds 0x90000 to
+// 0x9FFFF, but nothing between the BIOS data area and that range.
+#define HANDLER_PAGE_FIRST  0x90000
+#define HANDLER_PAGE_LAST   0x9F000
 
-// Bytes from the GOP base to the end of the matching PCI aperture.
+// Bytes from the GOP base to the end of the matching PCI aperture, and
+// the base that this was checked for.
 STATIC UINT64                mLegacyVgaBytes;
 STATIC EFI_PHYSICAL_ADDRESS  mVgaBase;
+
+// Shown through PrintError, which formats into DEBUG_MESSAGE_LENGTH characters.
+STATIC CONST CHAR16  mAbove4gPrompt[] =
+  L"Display framebuffer above 4 GiB\n"
+  L"\n"
+  L"The firmware has placed the display framebuffer at a memory address above\n"
+  L"4 GiB. This is about the address, not the amount of RAM or video memory.\n"
+  L"The display support built into Windows 7 cannot use such a framebuffer.\n"
+  L"\n"
+  L"Recommended: turn off \"Above 4G Decoding\" (also called \"Above 4G MMIO\")\n"
+  L"in the firmware setup.\n"
+  L"\n"
+  L"  S  Shut down, so that you can change the firmware setting\n"
+  L"  C  Continue. Windows starts with no picture until a graphics driver\n"
+  L"     from the GPU vendor is loaded. To skip this prompt, set\n"
+  L"     framebuffer_above_4g=continue in UefiSeven.ini.\n";
+
+STATIC_ASSERT (ARRAY_SIZE (mAbove4gPrompt) <= DEBUG_MESSAGE_LENGTH, "Prompt would be cut off");
 
 
 /** Check the existing route without enabling any PCI resources. Firmware
@@ -113,14 +142,13 @@ HasLegacyVgaRoute (
 
 
 /** Decide whether the handler may program mode 12h through the standard
-    VGA ports. Only on request, and only if the handler can record the
-    switch in writable memory. Legacy ports are global. Require exactly one
-    I/O decoder even if the second adapter is a legacy VGA device or uses a
-    different framebuffer. **/
+    VGA ports. Legacy ports are global. Require exactly one I/O decoder
+    even if the second adapter is a legacy VGA device or uses a different
+    framebuffer. **/
 STATIC
-UINT8
-SelectVgaState (
-  IN BOOLEAN  Writable
+BOOLEAN
+IsVgaCompatible (
+  VOID
   )
 {
   EFI_HANDLE           *Handles;
@@ -128,53 +156,155 @@ SelectVgaState (
   PCI_TYPE00           Device;
   UINTN                Count;
   UINTN                Index;
-  UINT8                State;
+  BOOLEAN              Found;
 
+  mVgaBase = mDisplayInfo.FrameBufferBase;
   mLegacyVgaBytes = 0;
-  if (!mLegacyVga || !Writable ||
-      EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiPciIoProtocolGuid, NULL, &Count, &Handles))) {
-    return VGA_OFF;
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiPciIoProtocolGuid, NULL, &Count, &Handles))) {
+    return FALSE;
   }
-  State = VGA_OFF;
+  Found = FALSE;
   for (Index = 0; Index < Count; Index++) {
     if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiPciIoProtocolGuid, (VOID **)&Pci)) ||
         EFI_ERROR (Pci->Pci.Read (Pci, EfiPciIoWidthUint32, 0, sizeof (Device) / sizeof (UINT32), &Device))) {
-      State = VGA_OFF;
+      Found = FALSE;
       break;
     }
     if ((!IS_CLASS2 (&Device, PCI_CLASS_DISPLAY, PCI_CLASS_DISPLAY_VGA) && !IS_PCI_OLD_VGA (&Device)) ||
         ((Device.Hdr.Command & EFI_PCI_COMMAND_IO_SPACE) == 0)) {
       continue;
     }
-    if ((State != VGA_OFF) || !IS_PCI_VGA (&Device) ||
+    if (Found || !IS_PCI_VGA (&Device) ||
         ((Device.Hdr.HeaderType & HEADER_LAYOUT_CODE) != HEADER_TYPE_DEVICE) ||
         ((Device.Hdr.Command & EFI_PCI_COMMAND_MEMORY_SPACE) == 0) ||
         !HasLegacyVgaRoute (Pci)) {
-      State = VGA_OFF;
+      Found = FALSE;
       break;
     }
-    State = VGA_AVAILABLE;
+    Found = TRUE;
   }
   FreePool (Handles);
-  return State;
+  return Found;
+}
+
+
+/** The display policy. Mode 12h is a one-way switch, so it is armed only
+    if the linear mode cannot be offered. **/
+VIDEO_PLAN
+DecideVideo (
+  IN BOOLEAN               LinearBelow4G,
+  IN BOOLEAN               VgaCompatible,
+  IN FRAMEBUFFER_ABOVE_4G  Choice
+  )
+{
+  if (LinearBelow4G) {
+    return VideoLinear;
+  }
+  if (VgaCompatible) {
+    return VideoMode12h;
+  }
+  switch (Choice) {
+    case FramebufferContinue:
+      return VideoNone;
+    default:
+      return VideoAsk;
+  }
+}
+
+
+FRAMEBUFFER_ABOVE_4G
+ParseFramebufferAbove4g (
+  IN CONST CHAR8  *Value
+  )
+{
+  if ((Value != NULL) && (AsciiStrCmp (Value, "continue") == 0)) {
+    return FramebufferContinue;
+  }
+  return FramebufferPrompt;
+}
+
+
+STATIC
+CHAR16
+WaitForKey (
+  VOID
+  )
+{
+  EFI_INPUT_KEY  Key = { 0, 0 };
+  UINTN          EventIndex;
+
+  gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &EventIndex);
+  gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
+  return Key.UnicodeChar;
+}
+
+
+/** Explain the high framebuffer and return the user's choice. Shutting
+    down does not return. **/
+STATIC
+FRAMEBUFFER_ABOVE_4G
+AskFramebufferAbove4g (
+  VOID
+  )
+{
+  PrintError (L"%s", mAbove4gPrompt);
+  gST->ConIn->Reset (gST->ConIn, FALSE);
+  while (TRUE) {
+    switch (WaitForKey ()) {
+      case L's':
+      case L'S':
+        gST->RuntimeServices->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+        break;
+      case L'c':
+      case L'C':
+        return FramebufferContinue;
+    }
+  }
+}
+
+
+/** Collect the facts for DecideVideo and ask the user if it says so. **/
+EFI_STATUS
+PlanVideo (
+  OUT VIDEO_PLAN  *Plan
+  )
+{
+  BOOLEAN  Linear;
+  BOOLEAN  Vga;
+
+  // Console activity since selection can have changed the physical surface.
+  if (!ReadGopMode (mDisplayInfo.GOP) || !GopFrameFits (MAX_UINT64)) {
+    return EFI_UNSUPPORTED;
+  }
+  Linear = CanDescribeVbeMode ();
+  // The PCI bus is examined only if mode 12h would be armed.
+  Vga    = !Linear && IsVgaCompatible ();
+  *Plan  = DecideVideo (Linear, Vga, mFramebufferAbove4g);
+  if (*Plan == VideoAsk) {
+    *Plan = DecideVideo (Linear, Vga, AskFramebufferAbove4g ());
+  }
+  return EFI_SUCCESS;
 }
 
 
 /** Build the complete handler before touching its real-mode destination.
-    Far pointers are relative to Target, independent of the staging buffer. **/
+    Far pointers are relative to Target, independent of the staging buffer.
+    The image does not describe the display. Whatever can change until
+    ExitBootServices comes from the VBE_RECORD, which the handler adds to
+    its answers. The record is still empty here. **/
 EFI_STATUS
 BuildVbeImage (
   OUT UINT8                 *Image,
   IN  UINTN                 Capacity,
-  IN  EFI_PHYSICAL_ADDRESS  Target
+  IN  EFI_PHYSICAL_ADDRESS  Target,
+  IN  VIDEO_PLAN            Plan
   )
 {
   UINT32                Segment;
   VBE_INFO              *VbeInfoFull;
   VBE_INFO_BASE         *VbeInfo;
+  VBE_MODE_INFO         *Mode;
   UINT8                 *BufferPtr;
-  UINT8                 VgaState;
-  BOOLEAN               Linear;
 
   if ((Image == NULL) || (Capacity < sizeof (INT10H_HANDLER)) ||
       (Target < EFI_PAGE_SIZE) || ((Target & 0xF) != 0) ||
@@ -190,15 +320,8 @@ BuildVbeImage (
     return EFI_NOT_FOUND;
   }
 
-  // Console activity since selection can have changed the physical surface.
-  if (!ReadGopMode (mDisplayInfo.GOP) || !GopFrameFits (MAX_UINT64)) {
-    return EFI_UNSUPPORTED;
-  }
-  Linear = CanDescribeVbeMode ();
-  // Only a reserved page below the video memory stays writable. The fixed
-  // video ROM location is locked again after the copy.
-  VgaState = SelectVgaState (Target < 0xA0000);
-  if (!Linear && (VgaState == VGA_OFF)) {
+  // Never describe a surface that changed after the plan was made.
+  if ((Plan == VideoLinear) && !(ReadGopMode (mDisplayInfo.GOP) && CanDescribeVbeMode ())) {
     return EFI_UNSUPPORTED;
   }
 
@@ -208,15 +331,9 @@ BuildVbeImage (
   // The assembly reserves these two blocks with NOPs, not zeroes.
   Segment = (UINT32)Target << 12;
   CopyMem (Image, INT10H_HANDLER, sizeof (INT10H_HANDLER));
-  mVgaBase = mDisplayInfo.FrameBufferBase;
-  Image[VGA_STATE] = VgaState;
-  if (!Linear) {
-    // A high address cannot be passed to vga.sys. Fail every VBE call,
-    // retaining INT 10h mode 12h through the independent VGA aperture.
-    ZeroMem (Image, VBE_ENTRY_OFFSET);
-    return EFI_SUCCESS;
-  }
   CopyVbeEdid (Image + sizeof (INT10H_HANDLER) - EDID_BLOCK_SIZE);
+  *(UINT32 *)(Image + VBE_RECORD_POINTER_OFFSET) =
+    (Target == VGA_ROM_ADDRESS) ? BDA_VBE_RECORD_FAR : (Segment | VBE_RECORD_OFFSET);
   VbeInfoFull = (VBE_INFO *)Image;
   ZeroMem (VbeInfoFull, sizeof (*VbeInfoFull));
   VbeInfo   = &VbeInfoFull->Base;
@@ -227,9 +344,10 @@ BuildVbeImage (
   CopyMem (BufferPtr, VENDOR_NAME, sizeof (VENDOR_NAME));
   BufferPtr += sizeof (VENDOR_NAME);
   VbeInfo->Capabilities                 = BIT0;     // DAC width supports 8-bit color mode
-  VbeInfo->ModeListAddress              = Segment | (UINT16)(BufferPtr - Image);
   *(UINT16 *)BufferPtr = 0x00F1;   // mode number
   BufferPtr += 2;
+  // An empty list. The handler steps back to the number to offer the mode.
+  VbeInfo->ModeListAddress              = Segment | (UINT16)(BufferPtr - Image);
   *(UINT16 *)BufferPtr = 0xFFFF;   // mode list terminator
   BufferPtr += 2;
   VbeInfo->OemSoftwareVersion           = 0x0000;
@@ -243,38 +361,16 @@ BuildVbeImage (
   CopyMem (BufferPtr, PRODUCT_REVISION, sizeof (PRODUCT_REVISION));
   BufferPtr += sizeof (PRODUCT_REVISION);
 
-  FillVbeMode (VbeInfoFull);
-  return EFI_SUCCESS;
-}
-
-
-/** Format only the fields that can change when a loader switches GOP mode.
-    This path also runs at ExitBootServices and must not call EFI services. **/
-STATIC
-VOID
-FillVbeMode (
-  IN OUT VBE_INFO  *VbeInfoFull
-  )
-{
-  VBE_MODE_INFO  *Mode;
-  BOOLEAN        Bgr;
-
-  VbeInfoFull->Base.VideoMem64K = (UINT16)MIN (((UINT64)mDisplayInfo.FrameBufferSize - 1) / 65536 + 1, MAX_UINT16);
+  //
+  // The linear mode without its geometry, framebuffer and color order.
+  //
   Mode = (VBE_MODE_INFO *)(VbeInfoFull + 1);
   ZeroMem (Mode, sizeof (*Mode));
-
   // Supported, color, graphics, non-VGA compatible, linear framebuffer only.
   Mode->ModeAttr               = BIT7 | BIT6 | BIT5 | BIT4 | BIT3 | BIT1 | BIT0;
-  Mode->Width                  = (UINT16)mDisplayInfo.HorizontalResolution;
-  Mode->Height                 = (UINT16)mDisplayInfo.VerticalResolution;
   Mode->CharCellWidth          = 8;
   Mode->CharCellHeight         = 16;
   Mode->NumBanks               = 1;
-  Mode->LfbAddress             = (UINT32)mDisplayInfo.FrameBufferBase;
-  Mode->BytesPerScanLineLinear = (UINT16)(mDisplayInfo.PixelsPerScanLine * 4);
-  Mode->BytesPerScanLine       = Mode->BytesPerScanLineLinear;
-
-  Bgr = mDisplayInfo.PixelFormat == PixelBlueGreenRedReserved8BitPerColor;
   Mode->NumPlanes              = 1;
   Mode->MemoryModel            = 6; // Direct color
   Mode->DirectColorModeInfo    = BIT1;
@@ -283,49 +379,100 @@ FillVbeMode (
   Mode->GreenMaskSizeLinear    = 8;
   Mode->BlueMaskSizeLinear     = 8;
   Mode->ReservedMaskSizeLinear = 8;
-  Mode->RedMaskPosLinear       = Bgr ? 16 : 0;
   Mode->GreenMaskPosLinear     = 8;
-  Mode->BlueMaskPosLinear      = Bgr ? 0 : 16;
   Mode->ReservedMaskPosLinear  = 24;
   Mode->Vbe3                   = 1;
 
   // Legacy clients may use the original direct-color fields for linear modes.
   CopyMem (&Mode->RedMaskSize, &Mode->RedMaskSizeLinear, 8);
+  return EFI_SUCCESS;
 }
 
 
-/** A loader can select a different GOP mode after StartImage. Only refresh
-    our reserved page. Do not call GOP methods, log or allocate memory here. **/
+/** Describe mDisplayInfo for the handler as far as Plan allows. A record
+    without the linear mode carries no geometry, so that no stale physical
+    address is published. Also runs at ExitBootServices and must not call
+    EFI services. **/
+VOID
+BuildVbeRecord (
+  OUT VBE_RECORD  *Destination,
+  IN  VIDEO_PLAN  Plan
+  )
+{
+  VBE_RECORD  Record;
+  UINTN       Index;
+
+  ZeroMem (&Record, sizeof (Record));
+  if (Plan == VideoLinear) {
+    Record.Width            = (UINT16)mDisplayInfo.HorizontalResolution;
+    Record.Height           = (UINT16)mDisplayInfo.VerticalResolution;
+    Record.BytesPerScanLine = (UINT16)(mDisplayInfo.PixelsPerScanLine * 4);
+    Record.LfbAddress       = (UINT32)mDisplayInfo.FrameBufferBase;
+    Record.VideoMem64K      = (UINT16)MIN (((UINT64)mDisplayInfo.FrameBufferSize - 1) / 65536 + 1, MAX_UINT16);
+    Record.Flags            = VBE_RECORD_MODE;
+    if (mDisplayInfo.PixelFormat == PixelBlueGreenRedReserved8BitPerColor) {
+      Record.Flags |= VBE_RECORD_BGR;
+    }
+  } else if (Plan == VideoMode12h) {
+    Record.Flags = VBE_RECORD_MODE_12H;
+  }
+
+  Record.Check = VBE_RECORD_SUM;
+  for (Index = 0; Index < OFFSET_OF (VBE_RECORD, Check); Index++) {
+    Record.Check -= ((UINT8 *)&Record)[Index];
+  }
+  CopyMem (Destination, &Record, sizeof (Record));
+}
+
+
+/** A loader can select a different GOP mode after StartImage, so the record
+    is written again when boot services end. Context is the record that the
+    handler reads. Do not call GOP methods, log or allocate memory here. **/
 VOID
 EFIAPI
-RefreshVbeMode (
+RefreshVbeRecord (
   IN EFI_EVENT  Event,
   IN VOID       *Context
   )
 {
-  VBE_INFO  *Info;
-  UINT8     *VgaState;
-  BOOLEAN   Linear;
+  BOOLEAN  Linear;
 
-  Info = (VBE_INFO *)Context;
-  VgaState = (UINT8 *)Context + VGA_STATE;
-  // A planar-only image has no controller table to refresh, even if the
-  // loader moves the framebuffer below 4 GiB later.
-  Linear = ReadGopMode (mDisplayInfo.GOP) && (Info->Base.Signature[0] != 0) && CanDescribeVbeMode ();
-  // Keep the original 64-bit address separate from the optional VBE table.
+  // Nobody can be asked here, so the plan made before the launch stands.
+  // A mode that was not offered stays away, even if the loader has moved
+  // the framebuffer below 4 GiB.
+  Linear = ReadGopMode (mDisplayInfo.GOP) && CanDescribeVbeMode ();
   // VGA may still be usable after a change to a pixel mask mode, but not
   // once the surface has left the PCI range that was checked.
-  if ((mVgaBase != mDisplayInfo.FrameBufferBase) ||
-      (mDisplayInfo.PixelFormat >= PixelBltOnly) || (mDisplayInfo.FrameBufferSize == 0) ||
-      (mDisplayInfo.FrameBufferSize > mLegacyVgaBytes)) {
-    *VgaState = VGA_OFF;
+  if (((mVideoPlan == VideoLinear) && !Linear) ||
+      ((mVideoPlan == VideoMode12h) &&
+       ((mVgaBase != mDisplayInfo.FrameBufferBase) ||
+        (mDisplayInfo.PixelFormat >= PixelBltOnly) || (mDisplayInfo.FrameBufferSize == 0) ||
+        (mDisplayInfo.FrameBufferSize > mLegacyVgaBytes)))) {
+    mVideoPlan = VideoNone;
   }
-  if (!Linear) {
-    // Withdraw the mode rather than publish a stale physical address.
-    ZeroMem (Info, VBE_ENTRY_OFFSET);
-    return;
+  BuildVbeRecord ((VBE_RECORD *)Context, mVideoPlan);
+}
+
+
+/** Reserve the handler's page across ExitBootServices, where the INT 10h
+    emulator of Windows can see it. **/
+EFI_STATUS
+ReserveHandlerPage (
+  OUT EFI_PHYSICAL_ADDRESS  *Page
+  )
+{
+  EFI_PHYSICAL_ADDRESS  Address;
+
+  // AllocateMaxAddress need not return the highest free page, so each page
+  // is requested by its address. Firmware has placed the page at the top
+  // so far, hence that order.
+  for (Address = HANDLER_PAGE_LAST; Address >= HANDLER_PAGE_FIRST; Address -= EFI_PAGE_SIZE) {
+    *Page = Address;
+    if (!EFI_ERROR (gBS->AllocatePages (AllocateAddress, EfiReservedMemoryType, 1, Page))) {
+      return EFI_SUCCESS;
+    }
   }
-  FillVbeMode (Info);
+  return EFI_NOT_FOUND;
 }
 
 
@@ -349,18 +496,39 @@ HasVideoHandler (
 }
 
 
-/**
-  Attempts to either unlock a memory area for writing or
-  lock it to prevent writes. Makes use of a number of approaches
-  to achieve the desired result.
+/** Write, then compare with what memory holds afterwards. Firmware can
+    leave a write-protected range cached. The processor would then answer
+    the read from its own copy of a write that never reached memory, so
+    the cache lines are written back and dropped before the comparison. **/
+STATIC
+BOOLEAN
+WriteAndVerify (
+  OUT VOID        *Destination,
+  IN  CONST VOID  *Source,
+  IN  UINTN       Length
+  )
+{
+  CopyMem (Destination, Source, Length);
+  WriteBackInvalidateDataCacheRange (Destination, Length);
+  return (BOOLEAN)(CompareMem (Destination, Source, Length) == 0);
+}
 
-  @param[in] StartAddress   Where the desired memory area begins.
-  @param[in] Length         Number of bytes from StartAddress that
-                            need to be locked or unlocked.
+
+/**
+  Makes a legacy memory area writable or protects it against writes.
+
+  Only the firmware knows how the chipset protects the area, so only its
+  legacy region protocols are used. Their status is not relied upon. The
+  outcome is probed at StartAddress instead.
+
+  @param[in] StartAddress   Where the memory area begins.
+  @param[in] Length         Number of bytes from StartAddress.
   @param[in] Operation      Whether the area is to be locked or unlocked.
 
-  @retval TRUE              An Int10h handler was found in IVT.
-  @retval FALSE             An Int10h handler was not found in IVT.
+  @retval EFI_SUCCESS             The area is in the requested state.
+  @retval EFI_INVALID_PARAMETER   No area or no known operation was given.
+  @retval EFI_UNSUPPORTED         No legacy region protocol brought the
+                                  area into the requested state.
 
 **/
 EFI_STATUS
@@ -370,118 +538,60 @@ EnsureMemoryLock (
   IN  MEMORY_LOCK_OPERATION   Operation
   )
 {
-  EFI_STATUS                    Status = EFI_NOT_READY;
+  BOOLEAN                       Writable;
   UINT32                        Granularity;
   EFI_LEGACY_REGION_PROTOCOL    *LegacyRegion;
   EFI_LEGACY_REGION2_PROTOCOL   *LegacyRegion2;
-  CONST CHAR16                  *OperationStr;
 
-  if ((StartAddress == 0) || (Length == 0)) {
+  if ((StartAddress == 0) || (Length == 0) || ((Operation != LOCK) && (Operation != UNLOCK))) {
     return EFI_INVALID_PARAMETER;
   }
 
-  switch (Operation) {
-    case UNLOCK:
-      OperationStr = L"unlock";
-      break;
-    case LOCK:
-      OperationStr = L"lock";
-      break;
-    default:
-      return EFI_INVALID_PARAMETER;
+  Writable = (BOOLEAN)(Operation == UNLOCK);
+  if (CanWriteAtAddress (StartAddress) == Writable) {
+    return EFI_SUCCESS;
   }
 
-  //
-  // Check if we need to perform any operation.
-  //
-  if ((Operation == UNLOCK) && CanWriteAtAddress (StartAddress)) {
-    PrintDebug (L"Memory at %Lx already %sed\n", StartAddress, OperationStr);
-    Status = EFI_SUCCESS;
-  } else if ((Operation == LOCK) && !CanWriteAtAddress (StartAddress)) {
-    PrintDebug (L"Memory at %Lx already %sed\n", StartAddress, OperationStr);
-    Status = EFI_SUCCESS;
-  }
-
-  //
-  // Try to lock/unlock with EfiLegacyRegionProtocol.
-  //
-  if (EFI_ERROR (Status)) {
-    Status = gBS->LocateProtocol (&gEfiLegacyRegionProtocolGuid, NULL, (VOID **)&LegacyRegion);
-    if (!EFI_ERROR (Status)) {
-      if (Operation == UNLOCK) {
-        /*Status =*/ LegacyRegion->UnLock (LegacyRegion, (UINT32)StartAddress, Length, &Granularity);
-        Status = CanWriteAtAddress (StartAddress) ? EFI_SUCCESS : EFI_DEVICE_ERROR;
-      } else {
-        /*Status =*/ LegacyRegion->Lock (LegacyRegion, (UINT32)StartAddress, Length, &Granularity);
-        Status = CanWriteAtAddress (StartAddress) ? EFI_DEVICE_ERROR : EFI_SUCCESS;
-      }
-
-      PrintDebug (L"%s %sing memory at %Lx with EfiLegacyRegionProtocol\n",
-        EFI_ERROR (Status) ? L"Failure" : L"Success",
-        OperationStr,
-        StartAddress);
-    }
-  }
-
-  //
-  // Try to lock/unlock with EfiLegacyRegion2Protocol.
-  //
-  if (EFI_ERROR (Status)) {
-    Status = gBS->LocateProtocol (&gEfiLegacyRegion2ProtocolGuid, NULL, (VOID **)&LegacyRegion2);
-    if (!EFI_ERROR (Status)) {
-      if (Operation == UNLOCK) {
-        /*Status =*/ LegacyRegion2->UnLock (LegacyRegion2, (UINT32)StartAddress, Length, &Granularity);
-        Status = CanWriteAtAddress (StartAddress) ? EFI_SUCCESS : EFI_DEVICE_ERROR;;
-      } else {
-        /*Status =*/ LegacyRegion2->Lock (LegacyRegion2, (UINT32)StartAddress, Length, &Granularity);
-        Status = CanWriteAtAddress (StartAddress) ? EFI_DEVICE_ERROR : EFI_SUCCESS;
-      }
-
-      PrintDebug (L"%s %sing memory at %Lx with EfiLegacyRegion2Protocol\n",
-        EFI_ERROR (Status) ? L"Failure" : L"Success",
-        OperationStr,
-        StartAddress);
-    }
-  }
-
-  //
-  // Try to lock/unlock via an MTRR.
-  //
-  if (EFI_ERROR (Status) && IsMtrrSupported () && (FIXED_MTRR_SIZE >= Length)) {
-    if (Operation == UNLOCK) {
-      MtrrSetMemoryAttribute (StartAddress, FIXED_MTRR_SIZE, CacheUncacheable);
-      Status = CanWriteAtAddress (StartAddress) ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+  if (!EFI_ERROR (gBS->LocateProtocol (&gEfiLegacyRegionProtocolGuid, NULL, (VOID **)&LegacyRegion))) {
+    PrintDebug (L"Using EfiLegacyRegionProtocol to %s %Lx\n", Writable ? L"unlock" : L"lock", StartAddress);
+    if (Writable) {
+      LegacyRegion->UnLock (LegacyRegion, (UINT32)StartAddress, Length, &Granularity);
     } else {
-      MtrrSetMemoryAttribute (StartAddress, FIXED_MTRR_SIZE, CacheWriteProtected);
-      Status = CanWriteAtAddress (StartAddress) ? EFI_DEVICE_ERROR : EFI_SUCCESS;
+      LegacyRegion->Lock (LegacyRegion, (UINT32)StartAddress, Length, &Granularity);
     }
-
-    PrintDebug (L"%s %sing memory at %Lx with MTRRs\n",
-      EFI_ERROR (Status) ? L"Failure" : L"Success",
-      OperationStr,
-      StartAddress);
+    if (CanWriteAtAddress (StartAddress) == Writable) {
+      return EFI_SUCCESS;
+    }
   }
 
-  //
-  // None of the methods worked?
-  //
-  if (EFI_ERROR (Status)) {
-    PrintDebug (L"Unable to find a way to %s memory at %Lx\n", OperationStr, StartAddress);
+  if (!EFI_ERROR (gBS->LocateProtocol (&gEfiLegacyRegion2ProtocolGuid, NULL, (VOID **)&LegacyRegion2))) {
+    PrintDebug (L"Using EfiLegacyRegion2Protocol to %s %Lx\n", Writable ? L"unlock" : L"lock", StartAddress);
+    if (Writable) {
+      LegacyRegion2->UnLock (LegacyRegion2, (UINT32)StartAddress, Length, &Granularity);
+    } else {
+      LegacyRegion2->Lock (LegacyRegion2, (UINT32)StartAddress, Length, &Granularity);
+    }
+    if (CanWriteAtAddress (StartAddress) == Writable) {
+      return EFI_SUCCESS;
+    }
   }
 
-  return Status;
+  PrintDebug (L"Unable to %s memory at %Lx\n", Writable ? L"unlock" : L"lock", StartAddress);
+  return EFI_UNSUPPORTED;
 }
 
 
 /**
-  Checks if writes are possible in a particular memory area.
+  Checks whether a write to a memory location changes memory.
+
+  One byte is changed and put back. Both writes are verified against
+  memory and not against the processor cache, see WriteAndVerify.
 
   @param[in] Address      The memory location to be checked.
 
-  @retval TRUE            Writes to the specified location are
-                          allowed changes are persisted.
-  @retval FALSE           Writes to the specified location are
-                          not allowed or have no effect.
+  @retval TRUE            A write to the location reaches memory.
+  @retval FALSE           A write to the location is ignored, or the
+                          address cannot be used.
 
 **/
 BOOLEAN
@@ -489,28 +599,72 @@ CanWriteAtAddress (
   IN  EFI_PHYSICAL_ADDRESS  Address
   )
 {
-  volatile UINT8  *TestPtr;
-  UINT8           OldValue;
-  UINT8           Probe;
-  UINT8           ReadBack;
-  UINT8           Restored;
+  UINT8    *Byte;
+  UINT8    OldValue;
+  UINT8    Probe;
+  BOOLEAN  Written;
+  BOOLEAN  Restored;
 
   if ((Address == 0) || (Address > MAX_UINTN)) {
     return FALSE;
   }
 
-  // Firmware may ignore a write. Ordinary C memory semantics let the
-  // optimizer fold the comparison to TRUE and omit both accesses.
-  TestPtr = (volatile UINT8 *)(UINTN)Address;
-  OldValue = *TestPtr;
+  Byte = (UINT8 *)(UINTN)Address;
+  CopyMem (&OldValue, Byte, sizeof (OldValue));
   Probe = (UINT8)(OldValue ^ 1);
-  *TestPtr = Probe;
-  ReadBack = *TestPtr;
-  *TestPtr = OldValue;
-  Restored = *TestPtr;
-  PrintDebug (L"Video region %Lx: wrote %02x, read %02x, restored %a\n",
-    Address, Probe, ReadBack, (Restored == OldValue) ? "yes" : "no");
-  return (ReadBack == Probe) && (Restored == OldValue);
+  Written = WriteAndVerify (Byte, &Probe, sizeof (Probe));
+  Restored = WriteAndVerify (Byte, &OldValue, sizeof (OldValue));
+  PrintDebug (L"Video region %Lx: write of %02x %a, previous %02x %a\n",
+    Address, Probe, Written ? "kept" : "ignored", OldValue, Restored ? "in place" : "lost");
+  return (BOOLEAN)(Written && Restored);
+}
+
+
+// What the video ROM area held before the handler was copied there.
+typedef struct {
+  BOOLEAN  Changed;
+  BOOLEAN  WasWritable;
+  UINT8    Bytes[sizeof (INT10H_HANDLER)];
+} VIDEO_ROM_BACKUP;
+
+
+/** Keep the bytes that the handler will replace and make the video ROM
+    area writable. **/
+STATIC
+EFI_STATUS
+OpenVideoRom (
+  OUT VIDEO_ROM_BACKUP  *Backup
+  )
+{
+  EFI_STATUS  Status;
+
+  Backup->WasWritable = CanWriteAtAddress (VGA_ROM_ADDRESS);
+  CopyMem (Backup->Bytes, (VOID *)(UINTN)VGA_ROM_ADDRESS, sizeof (Backup->Bytes));
+  Status = EnsureMemoryLock (VGA_ROM_ADDRESS, (UINT32)VGA_ROM_SIZE, UNLOCK);
+  Backup->Changed = (BOOLEAN)!EFI_ERROR (Status);
+  return Status;
+}
+
+
+/** Put the video ROM area back as OpenVideoRom found it. Does nothing if
+    the area was not opened or has been restored already. **/
+STATIC
+VOID
+RestoreVideoRom (
+  IN OUT VIDEO_ROM_BACKUP  *Backup
+  )
+{
+  if (!Backup->Changed) {
+    return;
+  }
+  Backup->Changed = FALSE;
+  if (EFI_ERROR (EnsureMemoryLock (VGA_ROM_ADDRESS, (UINT32)VGA_ROM_SIZE, UNLOCK)) ||
+      !WriteAndVerify ((VOID *)(UINTN)VGA_ROM_ADDRESS, Backup->Bytes, sizeof (Backup->Bytes))) {
+    PrintError (L"Cannot restore the previous content of the video ROM area at %Lx\n", VGA_ROM_ADDRESS);
+  }
+  if (!Backup->WasWritable && EFI_ERROR (EnsureMemoryLock (VGA_ROM_ADDRESS, (UINT32)VGA_ROM_SIZE, LOCK))) {
+    PrintError (L"Cannot write-protect the video ROM area at %Lx again\n", VGA_ROM_ADDRESS);
+  }
 }
 
 
@@ -659,18 +813,13 @@ WaitForEnter (
   IN  BOOLEAN   PrintMessage
   )
 {
-  EFI_INPUT_KEY   Key;
-  UINTN           EventIndex;
-
   if (PrintMessage) {
     PrintDebug (L"Press Enter to continue\n");
   }
 
   gST->ConIn->Reset (gST->ConIn, FALSE);
-  do {
-    gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &EventIndex);
-    gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
-  } while (Key.UnicodeChar != CHAR_CARRIAGE_RETURN);
+  while (WaitForKey () != CHAR_CARRIAGE_RETURN) {
+  }
 }
 
 
@@ -695,6 +844,7 @@ ReadConfig (
   UINTN       FileBytes;
   VOID        *Context;
   UINTN       Num;
+  CHAR8       *Value;
 
   if (mEfiFilePath == NULL) {
     return FALSE;
@@ -740,8 +890,11 @@ ReadConfig (
   Status          = GetDecimalUintnFromDataFile (Context, "config", "force_fakevesa", &Num);
   mForceFakeVesa  = (!EFI_ERROR (Status) && (Num == 1));
 
-  Status          = GetDecimalUintnFromDataFile (Context, "config", "legacy_vga", &Num);
-  mLegacyVga      = (!EFI_ERROR (Status) && (Num == 1));
+  //
+  // Check what to do with a framebuffer above 4 GiB and no VGA
+  //
+  Status              = GetStringFromDataFile (Context, "config", "framebuffer_above_4g", &Value);
+  mFramebufferAbove4g = ParseFramebufferAbove4g (EFI_ERROR (Status) ? NULL : Value);
 
   //
   // Check if we should run in verbose mode
@@ -785,9 +938,14 @@ UefiMain (
   UINT8                   Image[sizeof (INT10H_HANDLER)];
   IVT_ENTRY               OriginalEntry = { 0, 0 };
   BOOLEAN                 ReservedPage = FALSE;
+  VIDEO_ROM_BACKUP        Rom;
   EFI_EVENT               ModeEvent = NULL;
   IVT_ENTRY               *IvtInt10hHandlerEntry;
   IVT_ENTRY               NewInt10hHandlerEntry;
+  UINT8                   *VideoMode;
+  UINT8                   OriginalVideoMode = 0;
+  VBE_RECORD              *Record;
+  VBE_RECORD              OriginalRecord;
   EFI_PHYSICAL_ADDRESS    IvtAddress;
   EFI_STATUS              Status;
   EFI_STATUS              IvtAllocationStatus;
@@ -806,6 +964,7 @@ UefiMain (
   // with an empty INT 10h vector. Never free a firmware-owned page.
   //
   IvtAddress = IVT_ADDRESS;
+  Rom.Changed = FALSE;
   IvtAllocationStatus = gBS->AllocatePages (AllocateAddress, EfiBootServicesCode, 1, &IvtAddress);
 
   //
@@ -925,6 +1084,7 @@ UefiMain (
   //
   IvtInt10hHandlerEntry = (IVT_ENTRY *)(UINTN)IVT_ADDRESS + 0x10;
   OriginalEntry = *IvtInt10hHandlerEntry;
+  VideoMode = (UINT8 *)(UINTN)IVT_ADDRESS + BDA_VIDEO_MODE;
   if ((!mForceFakeVesa || EFI_ERROR (IvtAllocationStatus)) && HasVideoHandler (OriginalEntry)) {
     PrintDebug (L"Preserving existing Int10h handler at %04x:%04x\n", OriginalEntry.Segment, OriginalEntry.Offset);
     goto Exit;
@@ -943,20 +1103,24 @@ UefiMain (
     PrintVideoInfo ();
   }
 
-  // Reserve one page across ExitBootServices. This keeps the mode table
-  // writable without touching the video ROM on systems with free low RAM.
-  Target = 0x9FFFF;
-  Status = gBS->AllocatePages (AllocateMaxAddress, EfiReservedMemoryType, 1, &Target);
+  // A reserved page leaves the video ROM untouched on systems with free
+  // low RAM.
+  Status = ReserveHandlerPage (&Target);
   if (!EFI_ERROR (Status)) {
     ReservedPage = TRUE;
+    Record = (VBE_RECORD *)(UINTN)(Target + VBE_RECORD_OFFSET);
     PrintDebug (L"Reserved a low memory page for Int10h at %Lx\n", Target);
   } else {
     Target = VGA_ROM_ADDRESS;
+    Record = (VBE_RECORD *)((UINT8 *)(UINTN)IVT_ADDRESS + BDA_VBE_RECORD);
     PrintDebug (L"No low memory page (%r). Trying the fixed video ROM location.\n", Status);
   }
-  Status = BuildVbeImage (Image, sizeof (Image), Target);
+  Status = PlanVideo (&mVideoPlan);
+  if (!EFI_ERROR (Status)) {
+    Status = BuildVbeImage (Image, sizeof (Image), Target, mVideoPlan);
+  }
   if (EFI_ERROR (Status)) {
-    // A high framebuffer may have no VGA route. Release only the unused
+    // The surface changed after selection. Release only the unused
     // handler page. The IVT allocation still has to survive Launch().
     if (ReservedPage) {
       gBS->FreePages (Target, 1);
@@ -965,32 +1129,33 @@ UefiMain (
     PrintError (L"Cannot build VBE image (%r), leaving vector unchanged\n", Status);
     goto Exit;
   }
-  if (!CanDescribeVbeMode ()) {
-    PrintDebug (L"Framebuffer exceeds 32-bit VBE range. Offering planar VGA only.\n");
-  }
-  PrintDebug (L"Mode 12h candidate: %s\n",
-    (Image[VGA_STATE] == VGA_AVAILABLE) ? L"standard VGA" : L"disabled");
-  if (!ReservedPage && EFI_ERROR (EnsureMemoryLock (Target, (UINT32)VGA_ROM_SIZE, UNLOCK))) {
+  PrintDebug (L"Video plan: %s\n",
+    (mVideoPlan == VideoLinear) ? L"linear VBE mode" :
+    (mVideoPlan == VideoMode12h) ? L"framebuffer above 4 GiB, no VBE modes, VGA mode 12h armed" :
+    L"framebuffer above 4 GiB, no video modes");
+  if (!ReservedPage && EFI_ERROR (OpenVideoRom (&Rom))) {
     PrintError (L"No low memory page or writable video ROM available\n");
     goto Exit;
   }
 
-  CopyMem ((VOID *)(UINTN)Target, Image, sizeof (Image));
+  // A launch that succeeds never returns here, so a failed installation
+  // puts the video ROM area back at once.
+  if (!WriteAndVerify ((VOID *)(UINTN)Target, Image, sizeof (Image))) {
+    PrintError (L"Int10h image readback failed, leaving vector unchanged\n");
+    RestoreVideoRom (&Rom);
+    goto Exit;
+  }
   if (!ReservedPage && EFI_ERROR (EnsureMemoryLock (Target, (UINT32)VGA_ROM_SIZE, LOCK))) {
     PrintDebug (L"Unable to lock VGA ROM memory at %Lx\n", Target);
   }
-  if (CompareMem ((VOID *)(UINTN)Target, Image, sizeof (Image)) != 0) {
-    PrintError (L"Int10h image readback failed, leaving vector unchanged\n");
-    goto Exit;
-  }
 
-  if (ReservedPage) {
-    Status = gBS->CreateEvent (EVT_SIGNAL_EXIT_BOOT_SERVICES, TPL_NOTIFY, RefreshVbeMode,
-                              (VOID *)(UINTN)Target, &ModeEvent);
-    if (EFI_ERROR (Status)) {
-      PrintError (L"Cannot track the final GOP mode (%r)\n", Status);
-      goto Exit;
-    }
+  // Nothing but the record changes from here on, even if the GOP mode does.
+  Status = gBS->CreateEvent (EVT_SIGNAL_EXIT_BOOT_SERVICES, TPL_NOTIFY, RefreshVbeRecord,
+                            Record, &ModeEvent);
+  if (EFI_ERROR (Status)) {
+    PrintError (L"Cannot track the final GOP mode (%r)\n", Status);
+    RestoreVideoRom (&Rom);
+    goto Exit;
   }
 
   NewInt10hHandlerEntry.Segment = (UINT16)(Target >> 4);
@@ -999,9 +1164,20 @@ UefiMain (
   if (CompareMem (IvtInt10hHandlerEntry, &NewInt10hHandlerEntry, sizeof (IVT_ENTRY)) != 0) {
     *IvtInt10hHandlerEntry = OriginalEntry;
     PrintError (L"Int10h IVT readback failed\n");
+    RestoreVideoRom (&Rom);
+    // Without a handler, the record must not be written at ExitBootServices.
+    gBS->CloseEvent (ModeEvent);
+    ModeEvent = NULL;
     goto Exit;
   }
   InstalledHandler = TRUE;
+  // Firmware can leave anything in the BIOS data area, including 12h.
+  OriginalVideoMode = *VideoMode;
+  *VideoMode = VIDEO_MODE_NONE;
+  if (!ReservedPage) {
+    OriginalRecord = *Record;
+  }
+  BuildVbeRecord (Record, mVideoPlan);
   PrintDebug (L"Int10h IVT entry modified to point at %04x:%04x\n",
     IvtInt10hHandlerEntry->Segment, IvtInt10hHandlerEntry->Offset);
   PrintDebug (L"Pre-boot Int10h sanity check success\n");
@@ -1042,14 +1218,21 @@ UefiMain (
     gBS->CloseEvent (ModeEvent);
   }
   // A returning loader did not take ownership. Do not leave a dangling
-  // vector, or release memory if the child installed another handler.
-  if (ReservedPage && InstalledHandler &&
+  // vector, or take the handler away if the child installed another one.
+  if (InstalledHandler &&
       (CompareMem (IvtInt10hHandlerEntry, &NewInt10hHandlerEntry, sizeof (IVT_ENTRY)) == 0)) {
     *IvtInt10hHandlerEntry = OriginalEntry;
+    *VideoMode = OriginalVideoMode;
+    if (!ReservedPage) {
+      *Record = OriginalRecord;
+    }
     InstalledHandler = FALSE;
   }
-  if (ReservedPage && !InstalledHandler) {
-    gBS->FreePages (Target, 1);
+  if (!InstalledHandler) {
+    if (ReservedPage) {
+      gBS->FreePages (Target, 1);
+    }
+    RestoreVideoRom (&Rom);
   }
   if (!EFI_ERROR (IvtAllocationStatus) && !InstalledHandler) {
     gBS->FreePages (IvtAddress, 1);

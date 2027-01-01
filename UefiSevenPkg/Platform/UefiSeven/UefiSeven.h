@@ -36,9 +36,9 @@
 
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
+#include <Library/CacheMaintenanceLib.h>
 #include <Library/IniParsingLib.h>
 #include <Library/MemoryAllocationLib.h>
-#include <Library/MtrrLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiApplicationEntryPoint.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -56,12 +56,49 @@ typedef struct {
   UINT16  Offset;
   UINT16  Segment;
 } IVT_ENTRY;
+
+// What the INT 10h handler is told about the display. It reads these 16
+// bytes through the far pointer in its image on every call. The layout is
+// shared with Int10hHandler.asm. Unused bytes are zero.
+typedef struct {
+  UINT16  Width;
+  UINT16  Height;
+  UINT16  BytesPerScanLine;
+  UINT32  LfbAddress;
+  UINT16  VideoMem64K;
+  UINT8   Flags;
+  UINT8   Reserved[2];
+  UINT8   Check;        // brings the sum of all bytes to VBE_RECORD_SUM
+} VBE_RECORD;
 #pragma pack()
+
+#define VBE_RECORD_MODE      BIT0   // the linear mode is offered
+#define VBE_RECORD_BGR       BIT1   // blue is the lowest byte of a pixel
+#define VBE_RECORD_MODE_12H  BIT2   // the handler may program mode 12h
+
+// Not a multiple of 16, so 16 equal bytes never pass for a record.
+#define VBE_RECORD_SUM  0x5A
 
 typedef enum {
   LOCK,
   UNLOCK
 } MEMORY_LOCK_OPERATION;
+
+// Ini key framebuffer_above_4g. What to do if the firmware maps the GOP
+// framebuffer at a physical address that the 32-bit VBE field cannot hold
+// and no VGA compatible card can show mode 12h instead.
+typedef enum {
+  FramebufferPrompt,    // ask the user
+  FramebufferContinue   // start Windows without video modes
+} FRAMEBUFFER_ABOVE_4G;
+
+// What the INT 10h handler offers to Windows.
+typedef enum {
+  VideoLinear,    // the firmware's linear mode through VBE
+  VideoMode12h,   // no VBE modes, 640x480 planar through standard VGA registers
+  VideoNone,      // no modes at all
+  VideoAsk        // undecided, the user chooses a FRAMEBUFFER_ABOVE_4G value
+} VIDEO_PLAN;
 
 
 /**
@@ -87,18 +124,50 @@ EnsureMemoryLock (
   IN  MEMORY_LOCK_OPERATION   Operation
   );
 
-#define VBE_ENTRY_OFFSET  0x200
+// Fixed places in the handler image, shared with Int10hHandler.asm.
+#define VBE_RECORD_OFFSET          0x200   // the VBE_RECORD, unused in the video ROM area
+#define VBE_RECORD_POINTER_OFFSET  0x210   // far pointer to the VBE_RECORD in use
+#define VBE_ENTRY_OFFSET           0x214
+
+FRAMEBUFFER_ABOVE_4G
+ParseFramebufferAbove4g (
+  IN CONST CHAR8  *Value
+  );
+
+VIDEO_PLAN
+DecideVideo (
+  IN BOOLEAN               LinearBelow4G,
+  IN BOOLEAN               VgaCompatible,
+  IN FRAMEBUFFER_ABOVE_4G  Choice
+  );
+
+EFI_STATUS
+PlanVideo (
+  OUT VIDEO_PLAN  *Plan
+  );
+
+EFI_STATUS
+ReserveHandlerPage (
+  OUT EFI_PHYSICAL_ADDRESS  *Page
+  );
 
 EFI_STATUS
 BuildVbeImage (
   OUT UINT8                 *Image,
   IN  UINTN                 Capacity,
-  IN  EFI_PHYSICAL_ADDRESS  Target
+  IN  EFI_PHYSICAL_ADDRESS  Target,
+  IN  VIDEO_PLAN            Plan
+  );
+
+VOID
+BuildVbeRecord (
+  OUT VBE_RECORD  *Destination,
+  IN  VIDEO_PLAN  Plan
   );
 
 VOID
 EFIAPI
-RefreshVbeMode (
+RefreshVbeRecord (
   IN EFI_EVENT  Event,
   IN VOID       *Context
   );
@@ -125,7 +194,6 @@ STATIC CONST  CHAR8                 PRODUCT_REVISION[]  = "OVMF Int10h (fake)";
 STATIC CONST  EFI_PHYSICAL_ADDRESS  VGA_ROM_ADDRESS     = 0xC0000;
 STATIC CONST  EFI_PHYSICAL_ADDRESS  IVT_ADDRESS         = 0x00000;
 STATIC CONST  UINTN                 VGA_ROM_SIZE        = 0x10000;
-STATIC CONST  UINTN                 FIXED_MTRR_SIZE     = 0x20000;
 
 
 #endif

@@ -17,26 +17,39 @@ UefiSeven prefers the monitor’s advertised resolution if GOP supports it.
 Otherwise it keeps the current usable firmware mode. It exposes the full
 framebuffer with its real pitch and color order. VBE/DDC can return a
 validated EDID base block from the selected output. Linear VBE needs the
-visible surface, including scanline padding, to fit below 4 GiB.
+visible surface, including scanline padding, to fit below 4 GiB. Windows
+may ignore it on a card without VGA registers, see
+[Displays without VGA registers](#displays-without-vga-registers).
 
-If no linear mode fits, UefiSeven can still offer 640×480 planar VGA
-when `legacy_vga=1` is set. This uses the legacy VGA aperture at `0xA0000`
-and leaves the high framebuffer in place. Both VBE tables stay empty. This
-fallback requires a reserved handler page and active VGA routing. It
-cannot provide high-resolution output or help a GPU without VGA ports.
+If the framebuffer lies above 4 GiB, UefiSeven offers no VBE mode. What
+it does instead depends on the card, see
+[Framebuffer above 4 GiB](#framebuffer-above-4-gib).
 
-The handler normally occupies one reserved page below 640 KiB. At
-`ExitBootServices` it reads the physical output’s final mode, since the
-Windows loader can change resolution independently of the UEFI console.
-If low memory is exhausted, the legacy video ROM location is a fallback
-with a fixed mode table. That fallback cannot track later mode changes.
+The handler normally occupies one reserved page between 0x90000 and
+0x9FFFF. Windows runs INT 10h code on a copy of low memory that leaves
+out everything between the BIOS data area and that range.
+If no page in that range is free, the legacy video ROM location is a
+fallback. UefiSeven makes it writable only through the firmware's legacy
+region protocols and checks the copy against memory, not the processor
+cache. It is locked again after the copy. If the boot manager returns,
+the previous content is put back.
 
-Windows 7 requests legacy mode 12h for the stop screen. By default the
-handler acknowledges that request without touching the hardware, so a
-stop screen is not drawn. It can instead program 640×480, 16-color
-planar VGA through the standard VGA registers. This is experimental and
-off by default, see [settings](#settings-and-diagnostics). UefiSeven has
-no code for a particular graphics adapter or virtual machine.
+Resolution, framebuffer address and the mode 12h permission are in a
+16-byte record, which the handler reads on every call. At
+`ExitBootServices` UefiSeven reads the physical output’s final mode and
+writes the record again, since the Windows loader can change resolution
+independently of the UEFI console. The record is in the handler's
+reserved page. Only if the handler had to go to the video ROM location,
+which is write-protected by then, is the record in the BIOS data area
+(0040:00F0) instead. That nothing else uses those 16 bytes before Windows
+copies them is an assumption, see
+[docs/video-rom-fallback.md](docs/video-rom-fallback.md). A record that
+fails its check byte makes the handler offer no mode.
+
+Windows 7 requests legacy mode 12h for the stop screen. While the linear
+mode is offered, the handler acknowledges that request without touching
+the hardware, so a stop screen is not drawn. UefiSeven has no code for a
+particular graphics adapter or virtual machine.
 
 Assemble the handler with `-DDEBUG` to trace its calls on COM1.
 
@@ -79,19 +92,37 @@ A missing-loader message identifies the path the firmware tried to load.
 Check the backup name in the matching row above. A successful video
 handler check only confirms that UefiSeven reached that stage.
 
-### Experimental VGA mode 12h
+### Framebuffer above 4 GiB
 
-Set `legacy_vga=1` in the existing `[config]` section to try mode 12h
-for crash graphics or a high framebuffer. Leave `force_fakevesa=0` to
-preserve any existing firmware handler. To revert, set `legacy_vga=0` or
-remove the key.
+Firmware with "Above 4G Decoding" (also called "Above 4G MMIO") enabled
+can map the display framebuffer at a memory address above 4 GiB. This is
+about the address, not the amount of RAM or video memory. VBE describes
+a framebuffer with a 32-bit address, so the display support built into
+Windows 7 cannot use it. UefiSeven decides by itself what to do. The log
+line `Video plan` records the result.
 
-Check `Mode 12h candidate` in the log. It reads `standard VGA` only with
-one enabled PCI VGA decoder, firmware-reported VGA I/O and memory
-routing, a PCI memory range covering the GOP framebuffer, and a handler
-in reserved RAM. Adapters are judged by these PCI properties alone, not
-by vendor or device ID. If the loader moves the framebuffer or it
-outgrows that range, UefiSeven disables the switch at handoff.
+1. **Framebuffer below 4 GiB.** The linear VBE mode is offered. Mode 12h
+   stays off and the PCI bus is not examined.
+2. **Above 4 GiB, VGA compatible card.** No VBE mode is offered and
+   640×480, 16-color mode 12h through the standard VGA registers is made
+   available instead. There is no prompt.
+3. **Above 4 GiB, no VGA compatible card.** `framebuffer_above_4g` in
+   the `[config]` section decides. With `prompt`, the default, UefiSeven
+   explains the situation, recommends turning off "Above 4G Decoding" in
+   the firmware setup and waits for a key. **S** shuts the computer
+   down. **C** continues. With `continue` it continues without asking.
+   Windows then starts with no video modes and shows no picture until a
+   graphics driver from the GPU vendor is loaded. This path is covered
+   by the emulator and host tests only. It has not been verified with
+   Windows.
+
+A card counts as VGA compatible only with one enabled PCI VGA decoder,
+firmware-reported VGA I/O and memory routing, and a PCI memory range
+covering the GOP framebuffer. Adapters are judged by these PCI
+properties alone, not by vendor or device ID. If the loader moves the
+framebuffer or it outgrows that range, UefiSeven disables mode 12h at
+handoff, wherever the handler is. A linear mode that was not offered
+before the launch is not offered at handoff either.
 
 The handler writes only the registers of the original IBM VGA
 (miscellaneous output, sequencer, CRTC, graphics and attribute
@@ -101,11 +132,24 @@ adapters need a vendor-specific step for that, which UefiSeven does not
 perform. This includes QEMU's standard VGA and Cirrus devices, where
 the planar picture does not appear. Physical GPUs are unverified.
 
-Switching to mode 12h is a one-way operation intended for a stop screen.
-Afterwards VBE function 02h fails, because standard VGA registers cannot
-restore the firmware's linear mode, and function 03h reports mode 12h.
-Windows can also request mode 12h during startup, which may leave the
-display unusable until reboot. Try the setting on removable media first.
+Switching to mode 12h is one-way. Afterwards VBE function 02h fails,
+because standard VGA registers cannot restore the firmware's linear
+mode, and function 03h reports mode 12h. The handler records the switch
+as the current video mode in the BIOS data area (0040:0049), where
+UefiSeven stores FFh when it installs the handler. The handler never
+writes to its own memory or to the display record.
+
+### Displays without VGA registers
+
+Some display devices have a framebuffer but no standard VGA registers.
+In tests with WinPE 3.1 x64 on such a device, QEMU's Bochs display,
+Windows never called the INT 10h handler, although a linear mode below
+4 GiB was offered. The stock display driver shows no picture at all
+there, not merely no stop screen, until a graphics driver from the GPU
+vendor is loaded. The likely reason is that `vga.sys` looks for VGA
+hardware before it uses INT 10h. This is inferred, not confirmed. An
+installed Windows 7, which also has `vgapnp.sys`, has not been tested. See
+[docs/windows-int10h-emulator.md](docs/windows-int10h-emulator.md#displays-without-vga-registers).
 
 ## Build instructions
 
@@ -173,10 +217,9 @@ and matching pre-enrolled firmware variables, add
 `--secure-boot --vars /path/to/vars.fd` to require `SecureBoot=1`.
 
 **Hardware limit.** This test passes with QEMU standard VGA and CSM off.
-Use `--no-vga` to repeat it with only a Bochs MMIO display. The stock
-WinPE 3.1 VGA driver probes legacy VGA registers before querying VBE.
-The Bochs run reaches the serial marker but fails the screen check.
-The EFI handler cannot provide missing hardware registers.
+Use `--no-vga` to repeat it with only a Bochs MMIO display. That run
+reaches the serial marker but fails the screen check, see
+[Displays without VGA registers](#displays-without-vga-registers).
 
 A Secure Boot test additionally requires firmware that trusts both UefiSeven
 and the Microsoft loader. This loader uses Microsoft Windows Production PCA
@@ -188,15 +231,23 @@ GitHub Actions runs these checks on each pull request.
 
 - `python3 tests/test_int10h.py -v` requires NASM and Python Unicorn 2.1.4.
   It emulates the assembled handler at both addresses, including VBE/DDC,
-  invalid requests, a withdrawn mode, interrupt returns, the exact mode 12h
-  register writes and the failing mode set after that switch.
+  invalid requests, a controller without modes, interrupt returns, the exact mode 12h
+  register writes and the failing mode set after that switch. It also covers
+  the display record in both of its locations: its fields in the VBE
+  answers, its flags and a damaged record.
 - `bash tests/test_efi.sh ../edk2` checks the production file, loader and display
   code with mock EFI services and sanitizers on x86-64 Linux. It also checks
   page-zero ownership and vector preservation at handoff and on return when
-  no GOP is usable or firmware already owns the page. The display tests cover
+  no GOP is usable or firmware already owns the page. The video ROM fallback
+  runs against a mock chipset that drops writes to a protected area, with
+  either legacy region protocol or none, and is undone on return. The display
+  record is checked at installation, after a mode change at `ExitBootServices`
+  with the handler in either location, and on return. With the handler in its
+  reserved page, 0040:00F0 must stay untouched. The display tests cover
   the complete path from GOP selection to VBE tables, including multiple
-  outputs, EDID validation, padded rows, stale console modes, loader changes
-  and PCI checks for safe access to legacy VGA ports.
+  outputs, EDID validation, padded rows, stale console modes, loader changes,
+  PCI checks for safe access to legacy VGA ports and the policy and prompt
+  for a framebuffer above 4 GiB.
 - `bash tests/smoke_ovmf.sh ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi`
   boots a disposable FAT disk under QEMU, checks that the firmware video
   handler is preserved and verifies the missing-loader log.
@@ -207,6 +258,5 @@ must be verified separately. This application does not sign or modify Windows.
 
 ## Credits
 
-* Original VgaShim project
-* OVMF project
-* EDK II project
+See [CREDITS.md](CREDITS.md). Background on how Windows runs the handler is in
+[docs/windows-int10h-emulator.md](docs/windows-int10h-emulator.md).

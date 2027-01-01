@@ -36,16 +36,15 @@
   MdePkg/MdePkg.dec
   OvmfPkg/OvmfPkg.dec
   SignedCapsulePkg/SignedCapsulePkg.dec
-  UefiCpuPkg/UefiCpuPkg.dec
   UefiSevenPkg/UefiSevenPkg.dec
 
 [LibraryClasses]
   BaseMemoryLib
+  CacheMaintenanceLib
   DevicePathLib
   IniParsingLib
   IoLib
   MemoryAllocationLib
-  MtrrLib
   UefiApplicationEntryPoint
   UefiBootServicesTableLib
   UefiLib
