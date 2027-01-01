@@ -92,7 +92,7 @@ def stage(cache, work, shim):
     shutil.copyfile(loader, root / "efi/microsoft/boot/bootmgfw.efi")
     shutil.copyfile(loader, boot / "bootx64.original.efi")
     shutil.copyfile(shim, boot / "bootx64.efi")
-    (boot / "UefiSeven.ini").write_bytes(b"[config]\r\nskiperrors=1\r\nlogfile=1\r\n")
+    (boot / "UefiSeven.ini").write_bytes(b"[config]\r\nlogfile=1\r\n")
 
     # Update a private copy only. Keep WinPE's stock display drivers and kernel.
     # WinPE 3.1 may leave the emulated UART unbound even after wpeinit.

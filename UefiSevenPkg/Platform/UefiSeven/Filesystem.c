@@ -125,8 +125,7 @@ ChangeExtension (
 
 UINTN
 GetEndingSlashIndex (
-  IN  CHAR16    *CurrentFilePath,
-  IN  BOOLEAN   NoSlashPrefixed
+  IN  CHAR16  *CurrentFilePath
   )
 {
   UINTN   EndingSlashIndex;
@@ -138,11 +137,6 @@ GetEndingSlashIndex (
   EndingSlashIndex = StrLen (CurrentFilePath) - 1;
   while ((CurrentFilePath[EndingSlashIndex] != L'\\') && (EndingSlashIndex != 0)) {
     EndingSlashIndex--;
-  }
-  if (NoSlashPrefixed) {
-    while ((CurrentFilePath[EndingSlashIndex] == L'\\') && (EndingSlashIndex != 0)) {
-      EndingSlashIndex--;
-    }
   }
 
   return EndingSlashIndex;
@@ -168,7 +162,7 @@ GetFilenameInSameDirectory (
   if ((*CurrentFilePath == 0) || (*NewFileName == 0)) {
     return EFI_INVALID_PARAMETER;
   }
-  EndingSlashIndex = GetEndingSlashIndex (CurrentFilePath, FALSE);
+  EndingSlashIndex = GetEndingSlashIndex (CurrentFilePath);
   // A loader path containing only a filename uses the volume root.
   if (CurrentFilePath[EndingSlashIndex] == L'\\') {
     EndingSlashIndex++;
@@ -185,27 +179,6 @@ GetFilenameInSameDirectory (
   CopyMem (((CHAR16 *)*NewFilePath) + EndingSlashIndex, NewFileName, NewFileNameLen * sizeof (CHAR16));
 
   return EFI_SUCCESS;
-}
-
-
-CHAR16 *
-GetBaseFilename (
-  IN  CHAR16  *CurrentFilePath
-  )
-{
-  INTN  EndingSlashIndex;
-
-  if (CurrentFilePath == NULL) {
-    return NULL;
-  }
-
-  EndingSlashIndex = GetEndingSlashIndex (CurrentFilePath, TRUE);
-
-  if (EndingSlashIndex < 0) {
-    return NULL;
-  }
-
-  return &CurrentFilePath[EndingSlashIndex];
 }
 
 
@@ -318,76 +291,6 @@ WriteLogEntry (
     return EFI_DEVICE_ERROR;
   }
   return Log->Flush (Log);
-}
-
-
-BOOLEAN
-FileDelete (
-  IN  EFI_FILE_HANDLE   VolumeRoot,
-  IN  CHAR16            *FilePath
-  )
-{
-  EFI_STATUS        Status;
-  EFI_FILE_HANDLE   RequestedFile;
-  EFI_FILE_INFO     *FileInfo;
-
-  if ((VolumeRoot == NULL) || (FilePath == NULL)) {
-    return FALSE;
-  }
-
-  // Try to open file for deletion.
-  Status = VolumeRoot->Open (VolumeRoot, &RequestedFile, FilePath, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
-  if (EFI_ERROR (Status)) {
-    PrintDebug (L"Unable to open file '%s' for deletion (error: %r)\n", FilePath, Status);
-    return FALSE;
-  } else {
-    PrintDebug (L"Opened file '%s' for deletion\n", FilePath);
-    FileInfo = GetFileInfo (RequestedFile);
-    if (FileInfo != NULL) {
-      // Delete if its not directory.
-      if ((FileInfo->Attribute & EFI_FILE_DIRECTORY) == 0) {
-        RequestedFile->Delete (RequestedFile);
-      }
-      FreePool (FileInfo);
-    }
-    return TRUE;
-  }
-}
-
-BOOLEAN
-FileWrite (
-  IN  EFI_FILE_HANDLE   VolumeRoot,
-  IN  CHAR16            *FilePath,
-  IN  UINT8             *Buffer,
-  IN  UINTN             BufferSize
-  )
-{
-  EFI_STATUS        Status;
-  EFI_FILE_HANDLE   RequestedFile;
-  EFI_FILE_INFO     *FileInfo;
-
-  if ((VolumeRoot == NULL) || (FilePath == NULL) || (Buffer == NULL) || (BufferSize == 0)) {
-    return FALSE;
-  }
-
-  // Try to open file for writing.
-  Status = VolumeRoot->Open (VolumeRoot, &RequestedFile, FilePath, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
-  if (EFI_ERROR (Status)) {
-    PrintDebug (L"Unable to open file '%s' for writing (error: %r)\n", FilePath, Status);
-    return FALSE;
-  } else {
-    PrintDebug (L"Opened file '%s' for writing\n", FilePath);
-    FileInfo = GetFileInfo (RequestedFile);
-    if (FileInfo != NULL) {
-      // Write if its not directory.
-      if ((FileInfo->Attribute & EFI_FILE_DIRECTORY) == 0) {
-        RequestedFile->Write (RequestedFile, &BufferSize, Buffer);
-        RequestedFile->Close (RequestedFile);
-      }
-      FreePool (FileInfo);
-    }
-    return TRUE;
-  }
 }
 
 

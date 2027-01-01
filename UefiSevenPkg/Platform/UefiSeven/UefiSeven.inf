@@ -28,11 +28,9 @@
   UefiSeven.c
   Display.c
   Filesystem.c
-  Util.c
 
 [Packages]
   IntelFrameworkPkg/IntelFrameworkPkg.dec
-  MdeModulePkg/MdeModulePkg.dec
   MdePkg/MdePkg.dec
   OvmfPkg/OvmfPkg.dec
   SignedCapsulePkg/SignedCapsulePkg.dec
@@ -43,7 +41,6 @@
   CacheMaintenanceLib
   DevicePathLib
   IniParsingLib
-  IoLib
   MemoryAllocationLib
   UefiApplicationEntryPoint
   UefiBootServicesTableLib
@@ -66,4 +63,3 @@
   gEfiLoadedImageProtocolGuid           ## CONSUMES
   gEfiConsoleControlProtocolGuid        ## CONSUMES
   gEfiSimpleFileSystemProtocolGuid
-  gEfiSimpleTextInProtocolGuid

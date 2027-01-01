@@ -9,8 +9,7 @@ truncate -s 64M "$disk"
 mformat -i "$disk" -F ::
 mmd -i "$disk" ::/EFI ::/EFI/BOOT
 mcopy -i "$disk" "$image" ::/EFI/BOOT/BOOTX64.EFI
-sed -e 's/^skiperrors=0/skiperrors=1/' -e 's/^logfile=0/logfile=1/' \
-    "$(dirname "$0")/../UefiSeven.ini" > "$tmp/UefiSeven.ini"
+sed -e 's/^logfile=0/logfile=1/' "$(dirname "$0")/../UefiSeven.ini" > "$tmp/UefiSeven.ini"
 mcopy -i "$disk" "$tmp/UefiSeven.ini" ::/EFI/BOOT/
 cp /usr/share/OVMF/OVMF_VARS_4M.fd "$tmp/vars.fd"
 status=0

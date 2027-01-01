@@ -36,7 +36,6 @@ DISPLAY_INFO                mDisplayInfo;
 EFI_HANDLE                  mUefiSevenImage       = NULL;
 EFI_LOADED_IMAGE_PROTOCOL   *mUefiSevenImageInfo  = NULL;
 BOOLEAN                     mVerboseMode          = FALSE;
-BOOLEAN                     mSkipErrors           = FALSE;
 BOOLEAN                     mForceFakeVesa        = FALSE;
 FRAMEBUFFER_ABOVE_4G        mFramebufferAbove4g   = FramebufferPrompt;
 BOOLEAN                     mLogToFile            = FALSE;
@@ -668,71 +667,6 @@ RestoreVideoRom (
 }
 
 
-/**
-  Displays an animated logo. It has to be stored in a .bmp file
-  whose filename (sans extension) has to match the runtime filename
-  of UefiSeven. It must also reside in the same folder as UefiSeven.
-  The image will be split into rectangular frames whose side
-  is assumed to be equal to the shorter side of the image.
-
-  Eg. if you run UefiSeven.efi and have UefiSeven.bmp in the same
-  folder, and UefiSeven.bmp is a valid, 24bpp bmp image file of
-  size 200x10000, 50 frames will be shown (top to bottom).
-
-  @retval TRUE              Static logo was successfully retrieved
-                            and displayed on screen.
-  @retval FALSE             Either the required resource was not found
-                            or was unable to switch to graphical output.
-
-**/
-BOOLEAN
-ShowAnimatedLogo (
-  VOID
-  )
-{
-  EFI_STATUS  Status;
-  CHAR16      *BmpFilePath = NULL;
-  UINT8       *BmpFileContents;
-  UINTN       BmpFileBytes;
-  IMAGE       *WindowsFlag = NULL;
-
-  if (mEfiFilePath == NULL) {
-    return FALSE;
-  }
-
-  // Check if <MyName>.bmp exists
-  Status = ChangeExtension (mEfiFilePath, L"bmp", (VOID **)&BmpFilePath);
-  if (EFI_ERROR (Status) || (BmpFilePath == NULL) || !FileExists (mVolumeRoot, BmpFilePath)) {
-    if (BmpFilePath != NULL) {
-      FreePool (BmpFilePath);
-    }
-    return FALSE;
-  }
-
-  // Read file contents.
-  Status = FileRead (mVolumeRoot, BmpFilePath, (VOID **)&BmpFileContents, &BmpFileBytes);
-  FreePool (BmpFilePath);
-  if (EFI_ERROR (Status)) {
-    return FALSE;
-  }
-  Status = BmpFileToImage (BmpFileContents, BmpFileBytes, (VOID **)&WindowsFlag);
-  FreePool (BmpFileContents);
-  if (EFI_ERROR (Status)) {
-    return FALSE;
-  }
-
-  // All fine, let's do some drawing.
-  SwitchToGraphics (FALSE);
-  ClearScreen ();
-  AnimateImage (WindowsFlag);
-
-  // Cleanup & return.
-  DestroyImage (WindowsFlag);
-
-  return TRUE;
-}
-
-
 VOID
 EFIAPI
 PrintFuncNameMessage (
@@ -769,7 +703,7 @@ PrintFuncNameMessage (
     //
     // Switch to text mode if needed.
     //
-    SwitchToText (FALSE);
+    SwitchToText ();
 
     //
     // Output using apropriate colors.
@@ -879,12 +813,6 @@ ReadConfig (
   }
 
   //
-  // Check if we should skip warnings and prompts
-  //
-  Status          = GetDecimalUintnFromDataFile (Context, "config", "skiperrors", &Num);
-  mSkipErrors     = (!EFI_ERROR (Status) && (Num == 1));
-
-  //
   // Check if we should force fakevesa
   //
   Status          = GetDecimalUintnFromDataFile (Context, "config", "force_fakevesa", &Num);
@@ -954,7 +882,6 @@ UefiMain (
   CHAR16                  *LaunchPath = NULL;
   CHAR16                  *LogFilePath = NULL;
   CHAR16                  *VerboseFilePath = NULL;
-  CHAR16                  *SkipFilePath = NULL;
   CHAR16                  *FFVFilePath = NULL;
   EFI_FILE_IO_INTERFACE   *Volume;
 
@@ -1002,15 +929,6 @@ UefiMain (
   // Read <config>.ini, fallback to check existence of old UefiSeven.* files.
   //
   if (!ReadConfig ()) {
-    //
-    // Check if we should skip warnings and prompts
-    //
-    Status = GetFilenameInSameDirectory (mEfiFilePath, L"UefiSeven.skiperrors", (VOID **)&SkipFilePath);
-    if (!EFI_ERROR (Status)) {
-      mSkipErrors = FileExists (mVolumeRoot, SkipFilePath);
-      FreePool (SkipFilePath);
-    }
-
     //
     // Check if we should force fakevesa
     //
@@ -1070,13 +988,6 @@ UefiMain (
     PrintDebug (L"You are running in verbose mode, press Enter to continue\n");
     WaitForEnter (FALSE);
   }
-
-  //
-  // Show animated logo.
-  //
-  //if (!mVerboseMode) {
-  //  ShowAnimatedLogo ();
-  //}
 
   //
   // Only install a handler if we own the IVT page. In particular, a

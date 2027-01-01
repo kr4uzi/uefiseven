@@ -35,9 +35,7 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/DevicePathLib.h>
 #include <Library/MemoryAllocationLib.h>
-#include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
-#include <Library/UefiLib.h>
 
 
 /**
@@ -71,11 +69,6 @@ GetFilenameInSameDirectory (
   OUT VOID    **NewFilePath
   );
 
-CHAR16 *
-GetBaseFilename (
-  IN  CHAR16  *CurrentFilePath
-  );
-
 EFI_STATUS
 FileRead (
   IN  EFI_FILE_HANDLE   VolumeRoot,
@@ -101,20 +94,6 @@ EFI_STATUS
 WriteLogEntry (
   IN EFI_FILE_HANDLE  Log,
   IN CHAR8            *Message
-  );
-
-BOOLEAN
-FileDelete (
-  IN  EFI_FILE_HANDLE   VolumeRoot,
-  IN  CHAR16            *FilePath
-  );
-
-BOOLEAN
-FileWrite (
-  IN  EFI_FILE_HANDLE   VolumeRoot,
-  IN  CHAR16            *FilePath,
-  IN  UINT8             *Buffer,
-  IN  UINTN             BufferSize
   );
 
 

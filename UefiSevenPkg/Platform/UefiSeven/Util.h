@@ -43,11 +43,6 @@
 **/
 
 VOID
-StrToLowercase (
-  IN  CHAR16  *String
-  );
-
-VOID
 EFIAPI
 PrintFuncNameMessage (
   IN CONST  BOOLEAN   IsError,

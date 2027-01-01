@@ -25,14 +25,11 @@
 
 #include <Uefi.h>
 
-#include <Guid/FileInfo.h>
-
 #include <IndustryStandard/LegacyVgaBios.h>
 
 #include <Protocol/LegacyRegion.h>
 #include <Protocol/LegacyRegion2.h>
 #include <Protocol/LoadedImage.h>
-#include <Protocol/SimpleTextInEx.h>
 
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
@@ -106,11 +103,6 @@ typedef enum {
   Local method signatures.
   -----------------------------------------------------------------------------
 **/
-
-BOOLEAN
-ShowAnimatedLogo (
-  VOID
-  );
 
 BOOLEAN
 CanWriteAtAddress (
