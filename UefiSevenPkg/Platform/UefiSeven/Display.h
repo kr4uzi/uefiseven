@@ -26,7 +26,6 @@
 #include <Uefi.h>
 
 #include <Protocol/GraphicsOutput.h>
-#include <Protocol/UgaDraw.h>
 #include <Protocol/ConsoleControl.h>
 
 #include <Library/BaseMemoryLib.h>
@@ -36,24 +35,12 @@
 
 /**
   -----------------------------------------------------------------------------
-  Type definitions and enums.
+  Type definitions.
   -----------------------------------------------------------------------------
 **/
 
-typedef enum {
-  NONE,
-  GOP,
-  UGA
-} GRAPHICS_PROTOCOL;
-
 typedef struct {
-  BOOLEAN                       Initialized;
-  BOOLEAN                       AdapterFound;
-
-  GRAPHICS_PROTOCOL             Protocol;
-  EFI_UGA_DRAW_PROTOCOL         *UGA;
   EFI_GRAPHICS_OUTPUT_PROTOCOL  *GOP;
-
   UINT32                        HorizontalResolution;
   UINT32                        VerticalResolution;
   EFI_GRAPHICS_PIXEL_FORMAT     PixelFormat;
@@ -116,11 +103,6 @@ BOOLEAN
 MatchCurrentResolution (
   IN UINTN  Width,
   IN UINTN  Height
-  );
-
-EFI_STATUS
-EnsureDisplayAvailable (
-  VOID
   );
 
 

@@ -1,11 +1,13 @@
-// Exercise UefiMain on the host, including the no-display path through Launch,
-// the handler's fallback location in the video ROM area and the record that
-// follows the display until boot services end.
+// Exercise UefiMain on the host up to the start of the boot manager and back:
+// the no-display path, the handler's fallback location in the video ROM area,
+// the record that follows the display until boot services end, and what is
+// undone after each failure.
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "UefiSeven.h"
+#include "Filesystem.h"
 
 // Page zero up to the end of the BIOS data area.
 static union {
@@ -23,6 +25,23 @@ static IVT_ENTRY original;
 static const CHAR16 self[] = L"\\EFI\\Boot\\bootx64.efi";
 static BOOLEAN owned, requested, rejected, probed, launched;
 static BOOLEAN handler_page;
+// The settings file, or the marker file that stands in for force_fakevesa=1.
+static BOOLEAN ini, marker, force;
+// What becomes of the boot manager. It can leave its own INT 10h handler.
+static EFI_STATUS load_status, start_status = EFI_ABORTED;
+static BOOLEAN child_hooks;
+static const IVT_ENTRY child_vector = { .Segment = 0x1234, .Offset = 0x10 };
+static unsigned unloads;
+// One step that fails after the place for the handler has been chosen.
+typedef enum { NONE_FAILS, SURFACE, COPY, EVENT, VECTOR } FAILURE;
+static const char *const failure_errors[] = {
+  "", "Cannot build VBE image", "image readback failed", "Cannot track", "IVT readback failed"
+};
+static FAILURE failure;
+static BOOLEAN failed;
+static BOOLEAN fails(FAILURE step) {
+  return step == failure && !failed && (failed = TRUE);
+}
 // The display, if any: where its framebuffer is when UefiSeven starts and
 // where the loader has moved it by the time boot services end.
 #define HIGH 0x100000000ULL
@@ -54,6 +73,7 @@ typedef struct {
   BOOLEAN protects;    // and write-protected
   BOOLEAN restores;    // the area is as found after a failed launch
   unsigned calls[2][2]; // expected [v1, v2][UnLock, Lock]
+  FAILURE failure;
 } ROM_CASE;
 static const ROM_CASE *rom_case;
 static unsigned page_requests, region_calls[2][2];
@@ -71,18 +91,27 @@ static VOID *host(VOID *p) {
   return (UINTN)p >> 12 == 0x9d ? handler + ((UINTN)p & 0xfff) : p;
 }
 #define CopyMem(d, s, n) CopyMem(host(d), host((VOID *)(s)), n)
-#define CompareMem(a, b, n) CompareMem(host((VOID *)(a)), host((VOID *)(b)), n)
+static INTN compare(const VOID *a, const VOID *b, UINTN n);
+#define CompareMem compare
 #include "UefiSeven.c"
 #undef IVT_ADDRESS
 #undef CopyMem
 #undef CompareMem
+// A write that does not reach memory shows when it is read back.
+static INTN compare(const VOID *a, const VOID *b, UINTN n) {
+  if ((a == &ivt[0x10] && fails(VECTOR)) || (n == sizeof(INT10H_HANDLER) && fails(COPY))) return 1;
+  return CompareMem(host((VOID *)a), host((VOID *)b), n);
+}
 
 EFI_GUID gEfiFileInfoGuid, gEfiLoadedImageProtocolGuid, gEfiSimpleFileSystemProtocolGuid;
 EFI_GUID gEfiLegacyRegionProtocolGuid, gEfiLegacyRegion2ProtocolGuid;
 EFI_GUID gEfiGraphicsOutputProtocolGuid, gEfiEdidActiveProtocolGuid;
-EFI_GUID gEfiUgaDrawProtocolGuid, gEfiConsoleControlProtocolGuid, gEfiPciIoProtocolGuid;
+EFI_GUID gEfiConsoleControlProtocolGuid, gEfiPciIoProtocolGuid;
+EFI_GUID gBcdWindowsBootmgrGuid = { .Data1 = 0x9dea862c };
 EFI_SYSTEM_TABLE *gST;
 EFI_BOOT_SERVICES *gBS;
+EFI_HANDLE gImageHandle;
+static UINT8 device, child;
 
 static EFI_STATUS EFIAPI allocate(EFI_ALLOCATE_TYPE how, EFI_MEMORY_TYPE type,
                                   UINTN pages, EFI_PHYSICAL_ADDRESS *address) {
@@ -91,6 +120,7 @@ static EFI_STATUS EFIAPI allocate(EFI_ALLOCATE_TYPE how, EFI_MEMORY_TYPE type,
     assert(gop && owned && !handler_page && how == AllocateAddress && pages == 1);
     assert(*address >= 0x90000 && *address <= 0x9f000);
     page_requests++;
+    if (fails(SURFACE)) gop_mode.SizeOfInfo = 0;
     if (rom_case || *address != 0x9d000) return EFI_NOT_FOUND;
     handler_page = TRUE;
     return EFI_SUCCESS;
@@ -105,7 +135,9 @@ static EFI_STATUS EFIAPI allocate(EFI_ALLOCATE_TYPE how, EFI_MEMORY_TYPE type,
 
 static EFI_STATUS EFIAPI release(EFI_PHYSICAL_ADDRESS address, UINTN pages) {
   if (address == 0x9d000) {
-    assert(gop && handler_page && launched && owned && pages == 1);
+    // Nothing points into the page any more.
+    assert(gop && handler_page && (launched || failure) && owned && pages == 1);
+    assert(!at_exit && !memcmp(&ivt[0x10], &original, sizeof(original)));
     handler_page = FALSE;
     return EFI_SUCCESS;
   }
@@ -173,13 +205,17 @@ VOID *EFIAPI WriteBackInvalidateDataCacheRange(VOID *address, UINTN n) {
   return address;
 }
 
+static BOOLEAN contains(const CHAR16 *text, const char *words) {
+  for (; *text; text++) {
+    UINTN n = 0;
+    while (words[n] && text[n] == (CHAR16)words[n]) n++;
+    if (!words[n]) return TRUE;
+  }
+  return FALSE;
+}
 static BOOLEAN said(const char *words) {
   for (unsigned i = 0; i < error_count; i++) {
-    for (const CHAR16 *p = errors[i]; *p; p++) {
-      UINTN n = 0;
-      while (words[n] && p[n] == (CHAR16)words[n]) n++;
-      if (!words[n]) return TRUE;
-    }
+    if (contains(errors[i], words)) return TRUE;
   }
   return FALSE;
 }
@@ -189,13 +225,14 @@ static EFI_STATUS EFIAPI create_event(UINT32 type, EFI_TPL tpl, EFI_EVENT_NOTIFY
   // The notification is given the record that the handler reads.
   assert(gop && !at_exit && type == EVT_SIGNAL_EXIT_BOOT_SERVICES && tpl == TPL_NOTIFY);
   assert(context == (rom_case ? (VOID *)bda_record : (VOID *)0x9d200));
+  if (fails(EVENT)) return EFI_OUT_OF_RESOURCES;
   at_exit = notify;
   exit_context = context;
   *event = &at_exit;
   return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI close_event(EFI_EVENT event) {
-  assert(event == &at_exit && at_exit && launched);
+  assert(event == &at_exit && at_exit && (launched || failure));
   at_exit = NULL;
   return EFI_SUCCESS;
 }
@@ -225,20 +262,41 @@ static BOOLEAN bda_as_found(void) {
   return TRUE;
 }
 
-EFI_STATUS __wrap_Launch(CHAR16 *path, VOID (*wait)(BOOLEAN)) {
+EFI_DEVICE_PATH_PROTOCOL *EFIAPI FileDevicePath(EFI_HANDLE handle, CONST CHAR16 *path) {
   const CHAR16 expected[] = L"\\EFI\\Boot\\bootx64.original.efi";
-  assert(memcmp(path, expected, sizeof(expected)) == 0);
+  assert(handle == &device && memcmp(path, expected, sizeof(expected)) == 0);
+  return AllocateZeroPool(sizeof(EFI_DEVICE_PATH_PROTOCOL));
+}
+static EFI_STATUS EFIAPI load_image(BOOLEAN policy, EFI_HANDLE parent, EFI_DEVICE_PATH_PROTOCOL *path,
+                                    VOID *source, UINTN size, EFI_HANDLE *image) {
+  assert(policy && parent == gImageHandle && path && !source && !launched);
+  launched = EFI_ERROR(load_status);
+  if (!launched || load_status == EFI_SECURITY_VIOLATION) *image = &child;
+  return load_status;
+}
+static EFI_STATUS EFIAPI unload_image(EFI_HANDLE image) {
+  assert(launched && image == &child);
+  unloads++;
+  return EFI_INVALID_PARAMETER; // As for an image that has run and returned.
+}
+
+// The state of the machine that the boot manager finds.
+static EFI_STATUS EFIAPI start_image(EFI_HANDLE started, UINTN *size, CHAR16 **data) {
+  assert(started == &child && !unloads);
   // In the ROM cases the handler must be in memory, not only in the cache.
   UINT8 *image = rom_case ? rom_memory : handler;
   UINT8 *record = rom_case ? bda_record : page_record;
   UINT16 segment = rom_case ? ROM_BASE >> 4 : 0x9d00;
-  assert(requested && !launched && owned == !rejected && handler_page == (gop && !rom_case));
-  assert(probed == (owned && original.Segment == 0));
+  assert(requested && !launched && owned == !rejected);
+  // After a failure the page is free again before the boot manager starts.
+  assert(handler_page == (gop && owned && !rom_case && !failure));
+  assert(probed == (owned && (original.Segment == 0 || force)));
+  assert(failed == (failure != NONE_FAILS) && (!failure || said(failure_errors[failure])));
   if (rom_case) {
     assert(page_requests == 16 && !memcmp(rom_seen, rom_memory, ROM_SIZE));
     assert(rom_writable == (rom_case->installs ? !rom_case->protects : rom_case->writable));
   }
-  if (gop && (!rom_case || rom_case->installs)) {
+  if (gop && owned && !failure && (!rom_case || rom_case->installs)) {
     // The image says nothing about the display. Its mode list is empty.
     VBE_INFO_BASE *info = (VBE_INFO_BASE *)image;
     VBE_MODE_INFO *mode = (VBE_MODE_INFO *)(image + 256);
@@ -286,26 +344,51 @@ EFI_STATUS __wrap_Launch(CHAR16 *path, VOID (*wait)(BOOLEAN)) {
     assert(!at_exit && bda_as_found());
   }
   launched = TRUE;
-  return EFI_ABORTED;
+  if (child_hooks) ivt[0x10] = child_vector;
+  return start_status;
 }
 
-static EFI_STATUS EFIAPI no_file(EFI_FILE_PROTOCOL *dir, EFI_FILE_HANDLE *file, CHAR16 *name,
-                                 UINT64 mode, UINT64 attr) {
-  return EFI_NOT_FOUND;
+// Files that exist are open until closed.
+static int open_files;
+static EFI_STATUS EFIAPI close_file(EFI_FILE_HANDLE handle) { open_files--; return EFI_SUCCESS; }
+static EFI_STATUS EFIAPI file_info(EFI_FILE_PROTOCOL *f, EFI_GUID *guid, UINTN *size, VOID *out) {
+  EFI_FILE_INFO info = { .Size = sizeof(info), .FileSize = 1 };
+  BOOLEAN fits = *size >= sizeof(info);
+  *size = sizeof(info);
+  if (!fits) return EFI_BUFFER_TOO_SMALL;
+  memcpy(out, &info, sizeof(info));
+  return EFI_SUCCESS;
 }
-static EFI_STATUS EFIAPI close_volume(EFI_FILE_HANDLE handle) { return EFI_SUCCESS; }
+static EFI_STATUS EFIAPI read_file(EFI_FILE_PROTOCOL *f, UINTN *size, VOID *out) {
+  assert(*size == 1);
+  *(CHAR8 *)out = 0;
+  return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI open_file(EFI_FILE_PROTOCOL *dir, EFI_FILE_HANDLE *file, CHAR16 *name,
+                                   UINT64 mode, UINT64 attr) {
+  static EFI_FILE_PROTOCOL found = { .GetInfo = file_info, .Read = read_file, .Close = close_file };
+  assert(contains(name, "\\EFI\\Boot\\UefiSeven."));
+  if (!(ini && contains(name, ".ini")) && !(marker && contains(name, ".force_fakevesa"))) return EFI_NOT_FOUND;
+  open_files++;
+  *file = &found;
+  return EFI_SUCCESS;
+}
 static EFI_STATUS EFIAPI open_volume(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs, EFI_FILE_HANDLE *root) {
-  static EFI_FILE_PROTOCOL volume = { .Open = no_file, .Close = close_volume };
+  static EFI_FILE_PROTOCOL volume = { .Open = open_file, .Close = close_file };
+  open_files++;
   *root = &volume;
   return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI protocol(EFI_HANDLE h, EFI_GUID *guid, VOID **out) {
   static EFI_GRAPHICS_OUTPUT_PROTOCOL output = { .Mode = &gop_mode };
-  static EFI_LOADED_IMAGE_PROTOCOL image;
+  static EFI_LOADED_IMAGE_PROTOCOL image = { .DeviceHandle = &device };
+  static EFI_LOADED_IMAGE_PROTOCOL loader = {
+    .ImageCodeType = EfiLoaderCode, .ImageBase = &gBcdWindowsBootmgrGuid, .ImageSize = sizeof(EFI_GUID)
+  };
   static EFI_SIMPLE_FILE_SYSTEM_PROTOCOL fs = { .OpenVolume = open_volume };
   if (gop && guid == &gEfiGraphicsOutputProtocolGuid) *out = &output;
-  else if (guid == &gEfiLoadedImageProtocolGuid) *out = &image;
-  else if (guid == &gEfiSimpleFileSystemProtocolGuid) *out = &fs;
+  else if (guid == &gEfiLoadedImageProtocolGuid) *out = h == &child ? &loader : &image;
+  else if (guid == &gEfiSimpleFileSystemProtocolGuid && h == &device) *out = &fs;
   else return EFI_UNSUPPORTED;
   return EFI_SUCCESS;
 }
@@ -319,22 +402,35 @@ static void check(BOOLEAN deny, UINT16 segment) {
   EFI_BOOT_SERVICES services = { .AllocatePages = allocate, .FreePages = release,
                                  .HandleProtocol = protocol, .LocateHandleBuffer = locate,
                                  .CreateEvent = create_event, .CloseEvent = close_event,
+                                 .LoadImage = load_image, .StartImage = start_image,
+                                 .UnloadImage = unload_image,
                                  .LocateProtocol = locate_protocol };
   gBS = &services;
   gST = &system;
+  gImageHandle = &system;
   rejected = deny;
-  requested = probed = launched = FALSE;
-  page_requests = error_count = 0;
+  requested = probed = launched = failed = FALSE;
+  page_requests = error_count = unloads = 0;
   original = ivt[0x10] = (IVT_ENTRY){ .Segment = segment };
   video_mode = 0x12;
   for (UINTN i = 0; i < RECORD_SIZE; i++) bda_record[i] = found_byte(i);
   memset(handler, 0xa5, sizeof(handler)); // No record of an earlier case.
   set_display(1024, 768, 1024, gop_base);
-  assert(UefiMain(&system, &system) == EFI_ABORTED);
-  assert(launched && !owned && !handler_page && memcmp(&ivt[0x10], &original, sizeof(original)) == 0);
+  assert(UefiMain(&system, &system) == (EFI_ERROR(load_status) ? load_status : start_status));
+  // The event does not outlive UefiSeven, and neither does an image that did
+  // not run. One that has returned without an error was unloaded by then.
+  assert(launched && !at_exit && !open_files);
+  assert(unloads == (load_status == EFI_SECURITY_VIOLATION || (!load_status && EFI_ERROR(start_status))));
+  if (child_hooks) {
+    // The child's handler may call ours, so that stays.
+    assert(owned && handler_page && video_mode == 0xff);
+    assert(memcmp(&ivt[0x10], &child_vector, sizeof(child_vector)) == 0);
+    owned = handler_page = FALSE;
+    return;
+  }
+  assert(!owned && !handler_page && memcmp(&ivt[0x10], &original, sizeof(original)) == 0);
   // Restored with the vector, or never changed.
   assert(video_mode == 0x12 && bda_as_found());
-  assert(!at_exit); // The event does not outlive a failed launch.
 }
 
 // The firmware's own content of the video ROM area. No byte is 0.
@@ -352,12 +448,18 @@ static const ROM_CASE rom_cases[] = {
   { "protected, protocols have no effect", INERT, INERT, FALSE, FALSE, FALSE, TRUE, { { 1 }, { 1 } } },
   // The handler has to stay, but not unnoticed.
   { "cannot be unlocked a second time", UNLOCKS_ONCE, ABSENT, FALSE, TRUE, TRUE, FALSE, { { 2, 1 } } },
+  // The area is as found before the boot manager starts.
+  { "the surface changes", WORKS, ABSENT, FALSE, FALSE, FALSE, TRUE, { { 0 } }, SURFACE },
+  { "the copy is not in memory", WORKS, ABSENT, FALSE, FALSE, FALSE, TRUE, { { 1, 1 } }, COPY },
+  { "no event", WORKS, ABSENT, FALSE, FALSE, FALSE, TRUE, { { 2, 2 } }, EVENT },
+  { "the vector is not in memory", WORKS, ABSENT, FALSE, FALSE, FALSE, TRUE, { { 2, 2 } }, VECTOR },
 };
 
 // No page of the handler's window is free, so the video ROM area is tried.
 // The launch fails in each case and the area must be as it was found.
 static void check_rom(const ROM_CASE *c) {
   rom_case = c;
+  failure = c->failure;
   for (UINTN i = 0; i < ROM_SIZE; i++) rom_memory[i] = rom_seen[i] = rom_byte(i);
   rom_writable = c->writable;
   memset(region_calls, 0, sizeof(region_calls));
@@ -366,9 +468,9 @@ static void check_rom(const ROM_CASE *c) {
     printf("%s: unexpected legacy region calls\n", c->name);
     abort();
   }
-  assert(said("writable video ROM") == !c->installs);
+  assert(said("writable video ROM") == (!c->installs && !failure));
   assert(said("Cannot restore") == !c->restores && !said("write-protect"));
-  assert(error_count == (!c->installs || !c->restores));
+  assert(error_count == 1 + (!c->installs || !c->restores)); // One is about the launch.
   assert(!memcmp(rom_seen, rom_memory, ROM_SIZE));
   assert(rom_writable == (c->restores ? c->writable : FALSE));
   // Without the restore the handler is still there. Nothing behind it changes.
@@ -380,6 +482,7 @@ static void check_rom(const ROM_CASE *c) {
     }
   }
   rom_case = NULL;
+  failure = NONE_FAILS;
 }
 
 int main(void) {
@@ -389,8 +492,7 @@ int main(void) {
   check(TRUE, 0x9000);  // Preserve the firmware-owned page and its handler.
   // A framebuffer above 4 GiB without a VGA compatible card. The setting
   // skips the prompt and Windows starts with a handler that has no modes.
-  gop = TRUE;
-  mFramebufferAbove4g = FramebufferContinue;
+  gop = ini = TRUE;
   // Then a linear mode that the loader changes, and one that it moves
   // above 4 GiB. Each in the reserved page and in the video ROM area.
   static const UINT64 bases[][2] = { { HIGH, 0x90000000 }, { 0x80000000, 0x90000000 }, { 0x80000000, HIGH } };
@@ -400,7 +502,33 @@ int main(void) {
     check(FALSE, 0);
     for (unsigned i = 0; i < ARRAY_SIZE(rom_cases); i++) check_rom(&rom_cases[i]);
   }
-  puts("Passed page-zero ownership, INT 10h preservation at handoff, the video ROM fallback and the display record.");
+  for (failure = SURFACE; failure <= VECTOR; failure++) {
+    check(FALSE, 0);
+    assert(error_count == 2); // The failed step and the launch.
+  }
+  failure = NONE_FAILS;
+
+  // The boot manager is missing, is rejected, or returns without an error.
+  load_status = EFI_NOT_FOUND;
+  check(FALSE, 0);
+  load_status = EFI_SECURITY_VIOLATION;
+  check(FALSE, 0);
+  load_status = start_status = EFI_SUCCESS;
+  check(FALSE, 0);
+  start_status = EFI_ABORTED;
+  child_hooks = TRUE;
+  check(FALSE, 0);
+  child_hooks = FALSE;
+
+  // Replace a handler of the firmware on request, but not in its own page.
+  force = TRUE;
+  check(FALSE, 0x9000);
+  check(TRUE, 0x9000);
+  assert(!said("Cannot claim"));
+  ini = FALSE;
+  marker = TRUE;
+  check(FALSE, 0x9000);
+  puts("Passed page-zero ownership, INT 10h preservation at handoff, the video ROM fallback, the display record and the rollback.");
   return 0;
 }
 
@@ -415,10 +543,18 @@ CHAR16 *EFIAPI ConvertDevicePathToText(CONST EFI_DEVICE_PATH_PROTOCOL *p, BOOLEA
   return CopyMem(AllocatePool(sizeof(self)), self, sizeof(self));
 }
 CHAR16 *EFIAPI PathCleanUpDirectories(CHAR16 *p) { return p; }
-VOID *EFIAPI OpenIniFile(UINT8 *b, UINTN n) { abort(); }
-VOID EFIAPI CloseIniFile(VOID *p) { abort(); }
-EFI_STATUS EFIAPI GetDecimalUintnFromDataFile(VOID *p, CHAR8 *s, CHAR8 *k, UINTN *n) { abort(); }
-EFI_STATUS EFIAPI GetStringFromDataFile(VOID *p, CHAR8 *s, CHAR8 *k, CHAR8 **v) { abort(); }
+BOOLEAN EFIAPI CompareGuid(CONST GUID *a, CONST GUID *b) { return !memcmp(a, b, sizeof(*a)); }
+VOID *EFIAPI OpenIniFile(UINT8 *b, UINTN n) { return b; }
+VOID EFIAPI CloseIniFile(VOID *p) {}
+EFI_STATUS EFIAPI GetDecimalUintnFromDataFile(VOID *p, CHAR8 *s, CHAR8 *k, UINTN *n) {
+  *n = force;
+  return strcmp(k, "force_fakevesa") ? EFI_NOT_FOUND : EFI_SUCCESS;
+}
+EFI_STATUS EFIAPI GetStringFromDataFile(VOID *p, CHAR8 *s, CHAR8 *k, CHAR8 **v) {
+  assert(!strcmp(s, "config") && !strcmp(k, "framebuffer_above_4g"));
+  *v = "continue";
+  return EFI_SUCCESS;
+}
 INTN EFIAPI AsciiStrCmp(CONST CHAR8 *a, CONST CHAR8 *b) { return strcmp(a, b); }
 // Only errors are formatted. Their format strings are kept for said().
 UINTN EFIAPI UnicodeVSPrint(CHAR16 *b, UINTN n, CONST CHAR16 *s, VA_LIST args) {

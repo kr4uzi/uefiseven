@@ -31,8 +31,13 @@ out everything between the BIOS data area and that range.
 If no page in that range is free, the legacy video ROM location is a
 fallback. UefiSeven makes it writable only through the firmware's legacy
 region protocols and checks the copy against memory, not the processor
-cache. It is locked again after the copy. If the boot manager returns,
-the previous content is put back.
+cache. It is locked again after the copy.
+
+If a step fails, UefiSeven undoes the previous ones and starts the boot
+manager without a handler. If the boot manager cannot be started or
+returns, the handler is removed too, unless the vector has changed in the
+meantime. The reserved page is released, and the vector, the BIOS data area
+and the video ROM area hold again what they held before.
 
 Resolution, framebuffer address and the mode 12h permission are in a
 16-byte record, which the handler reads on every call. At
@@ -243,7 +248,10 @@ GitHub Actions runs these checks on each pull request.
   either legacy region protocol or none, and is undone on return. The display
   record is checked at installation, after a mode change at `ExitBootServices`
   with the handler in either location, and on return. With the handler in its
-  reserved page, 0040:00F0 must stay untouched. The display tests cover
+  reserved page, 0040:00F0 must stay untouched. After each step that can fail,
+  the reserved page and the video ROM area must be as before when the boot
+  manager starts. A boot manager that is rejected or does not start is
+  unloaded. The display tests cover
   the complete path from GOP selection to VBE tables, including multiple
   outputs, EDID validation, padded rows, stale console modes, loader changes,
   PCI checks for safe access to legacy VGA ports and the policy and prompt

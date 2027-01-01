@@ -9,15 +9,14 @@
 
 EFI_SYSTEM_TABLE *gST;
 EFI_GUID gEfiGraphicsOutputProtocolGuid;
-EFI_GUID gEfiUgaDrawProtocolGuid;
 EFI_GUID gEfiEdidActiveProtocolGuid;
 DISPLAY_INFO mDisplayInfo;
 EFI_GUID gEfiFileInfoGuid;
 EFI_GUID gEfiLoadedImageProtocolGuid;
 EFI_GUID gBcdWindowsBootmgrGuid = { .Data1 = 0x9dea862c };
-static EFI_LOADED_IMAGE_PROTOCOL parent, child;
-EFI_LOADED_IMAGE_PROTOCOL *mUefiSevenImageInfo = &parent;
-EFI_HANDLE mUefiSevenImage = &parent;
+static EFI_LOADED_IMAGE_PROTOCOL child;
+static UINT8 parent, disk;
+EFI_HANDLE gImageHandle = &parent;
 static EFI_BOOT_SERVICES services;
 EFI_BOOT_SERVICES *gBS = &services;
 
@@ -139,20 +138,17 @@ static void test_files(void) {
   log->Close(log);
 }
 
-static EFI_STATUS load_status, protocol_status;
-static int starts, unloads, lookups;
+static EFI_STATUS load_status, protocol_status, start_status = EFI_ABORTED;
+static int starts, lookups;
 EFI_DEVICE_PATH_PROTOCOL *EFIAPI FileDevicePath(EFI_HANDLE device, CONST CHAR16 *path) {
+  assert(device == &disk);
   return AllocateZeroPool(sizeof(EFI_DEVICE_PATH_PROTOCOL));
 }
 static EFI_STATUS EFIAPI load_image(BOOLEAN policy, EFI_HANDLE owner, EFI_DEVICE_PATH_PROTOCOL *path,
                                    VOID *src, UINTN n, EFI_HANDLE *out) {
-  if (load_status == EFI_SUCCESS || load_status == EFI_SECURITY_VIOLATION) *out = &child;
+  assert(owner == &parent);
+  *out = &child; // Means nothing after any error but a policy rejection.
   return load_status;
-}
-static EFI_STATUS EFIAPI unload_image(EFI_HANDLE image) {
-  assert(image == &child);
-  unloads++;
-  return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI handle_protocol(EFI_HANDLE image, EFI_GUID *guid, VOID **out) {
   assert(image == &child);
@@ -163,37 +159,43 @@ static EFI_STATUS EFIAPI handle_protocol(EFI_HANDLE image, EFI_GUID *guid, VOID 
 static EFI_STATUS EFIAPI start_image(EFI_HANDLE image, UINTN *n, CHAR16 **data) {
   assert(image == &child);
   starts++;
-  return EFI_ABORTED; // The caller must propagate a child's return status.
+  return start_status; // The caller must propagate a child's return status.
+}
+
+// Launch and check that the caller is told to unload the image, or not.
+static void launch(EFI_STATUS expected, BOOLEAN loaded) {
+  EFI_HANDLE image = &disk;
+  assert(Launch(&disk, L"x", NULL, &image) == expected);
+  assert(image == (loaded ? &child : NULL));
 }
 
 static void test_launch(void) {
   EFI_GUID contents[2] = {{0}, gBcdWindowsBootmgrGuid};
   services.LoadImage = load_image;
-  services.UnloadImage = unload_image;
   services.HandleProtocol = handle_protocol;
   services.StartImage = start_image;
   child.ImageCodeType = EfiLoaderCode;
   child.ImageBase = contents;
   child.ImageSize = sizeof(contents);
   load_status = EFI_NOT_FOUND;
-  assert(Launch(L"x", NULL) == EFI_NOT_FOUND);
-  assert(lookups == 0 && starts == 0 && unloads == 0);
+  launch(EFI_NOT_FOUND, FALSE);
   load_status = EFI_SECURITY_VIOLATION;
-  assert(Launch(L"x", NULL) == EFI_SECURITY_VIOLATION);
-  assert(lookups == 0 && starts == 0 && unloads == 1);
+  launch(EFI_SECURITY_VIOLATION, TRUE);
+  assert(lookups == 0);
   load_status = EFI_SUCCESS;
   protocol_status = EFI_DEVICE_ERROR;
-  assert(Launch(L"x", NULL) == EFI_DEVICE_ERROR);
-  assert(starts == 0 && unloads == 2);
+  launch(EFI_DEVICE_ERROR, TRUE);
   protocol_status = EFI_SUCCESS;
   child.ImageSize = 4;
-  assert(Launch(L"x", NULL) == EFI_UNSUPPORTED);
+  launch(EFI_UNSUPPORTED, TRUE);
   child.ImageSize = sizeof(EFI_GUID);
-  assert(Launch(L"x", NULL) == EFI_UNSUPPORTED);
-  assert(starts == 0 && unloads == 4);
+  launch(EFI_UNSUPPORTED, TRUE);
+  assert(starts == 0);
   child.ImageSize = sizeof(contents);
-  assert(Launch(L"x", NULL) == EFI_ABORTED);
-  assert(starts == 1);
+  launch(EFI_ABORTED, TRUE);
+  start_status = EFI_SUCCESS;
+  launch(EFI_SUCCESS, FALSE);
+  assert(starts == 2);
 }
 
 static EFI_GRAPHICS_OUTPUT_MODE_INFORMATION modes[2];
@@ -216,19 +218,13 @@ static EFI_STATUS EFIAPI set_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, UINT32 mode
   }
   return set_status;
 }
-static EFI_STATUS EFIAPI clear_screen(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *console) {
-  return EFI_SUCCESS;
-}
 
 static void test_video(void) {
   EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE active = {
     .MaxMode = 2, .Mode = 1, .SizeOfInfo = sizeof(modes[1]), .Info = &modes[1], .FrameBufferBase = 0x80000000, .FrameBufferSize = 1920 * 1080 * 4
   };
   EFI_GRAPHICS_OUTPUT_PROTOCOL gop = { .Mode = &active, .QueryMode = query_mode, .SetMode = set_mode };
-  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL console = { .ClearScreen = clear_screen };
-  EFI_SYSTEM_TABLE system = { .ConOut = &console };
-  gST = &system;
-  mDisplayInfo = (DISPLAY_INFO){ .Initialized = TRUE, .AdapterFound = TRUE, .Protocol = GOP, .GOP = &gop };
+  mDisplayInfo.GOP = &gop;
   modes[0] = (EFI_GRAPHICS_OUTPUT_MODE_INFORMATION){
       .HorizontalResolution = 1024, .VerticalResolution = 768, .PixelsPerScanLine = 1024
   };
@@ -260,7 +256,6 @@ static void test_video(void) {
   mDisplayInfo.PixelsPerScanLine = 16384;
   assert(!CanDescribeVbeMode());
   mDisplayInfo = (DISPLAY_INFO){0};
-  gST = NULL;
 }
 
 int main(void) {

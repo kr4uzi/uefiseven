@@ -135,7 +135,8 @@ DecideVideo (
 
 EFI_STATUS
 PlanVideo (
-  OUT VIDEO_PLAN  *Plan
+  IN  FRAMEBUFFER_ABOVE_4G  Choice,
+  OUT VIDEO_PLAN            *Plan
   );
 
 EFI_STATUS

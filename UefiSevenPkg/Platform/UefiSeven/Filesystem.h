@@ -79,8 +79,10 @@ FileRead (
 
 EFI_STATUS
 Launch (
-  IN  CHAR16  *FilePath,
-  IN  VOID    (*WaitForEnterCallback) (BOOLEAN)
+  IN  EFI_HANDLE  Device,
+  IN  CHAR16      *FilePath,
+  IN  VOID        (*WaitForEnterCallback) (BOOLEAN),
+  OUT EFI_HANDLE  *Image
   );
 
 EFI_STATUS
@@ -95,16 +97,6 @@ WriteLogEntry (
   IN EFI_FILE_HANDLE  Log,
   IN CHAR8            *Message
   );
-
-
-/**
-  -----------------------------------------------------------------------------
-  Imported global variables.
-  -----------------------------------------------------------------------------
-**/
-
-extern  EFI_HANDLE                  mUefiSevenImage;
-extern  EFI_LOADED_IMAGE_PROTOCOL   *mUefiSevenImageInfo;
 
 
 #endif

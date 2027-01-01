@@ -14,13 +14,11 @@
 #include <Protocol/PciIo.h>
 #include "Filesystem.h"
 
-extern FRAMEBUFFER_ABOVE_4G mFramebufferAbove4g;
 extern VIDEO_PLAN mVideoPlan;
 EFI_SYSTEM_TABLE *gST;
 EFI_BOOT_SERVICES *gBS;
 EFI_GUID gEfiGraphicsOutputProtocolGuid, gEfiPciIoProtocolGuid;
 EFI_GUID gEfiEdidActiveProtocolGuid;
-EFI_GUID gEfiUgaDrawProtocolGuid;
 EFI_GUID gEfiConsoleControlProtocolGuid;
 
 VOID *EFIAPI AllocatePool(UINTN n) { return malloc(n); }
@@ -279,10 +277,13 @@ static VOID EFIAPI reset_system(EFI_RESET_TYPE type, EFI_STATUS status, UINTN si
   longjmp(powered_off, 1);
 }
 
+// framebuffer_above_4g in UefiSeven.ini.
+static FRAMEBUFFER_ABOVE_4G setting = FramebufferPrompt;
+
 static VIDEO_PLAN plan(const char *script) {
   VIDEO_PLAN result;
   keys = script;
-  assert(PlanVideo(&result) == EFI_SUCCESS && !*keys);
+  assert(PlanVideo(setting, &result) == EFI_SUCCESS && !*keys);
   return result;
 }
 
@@ -374,7 +375,7 @@ static void test_vga_decoding(void) {
   assert(state.LfbAddress == 0x80100000 && state.Flags == 3);
   // The same card with its framebuffer above 4 GiB. A card that fails a
   // check below gets no modes and no prompt.
-  mFramebufferAbove4g = FramebufferContinue;
+  setting = FramebufferContinue;
   bar.AddrRangeMin += 0x100000000ULL;
   d.mode.FrameBufferBase += 0x100000000ULL;
   assert(plan("") == VideoMode12h && pci_lookups == 1);
@@ -441,7 +442,7 @@ static void test_vga_decoding(void) {
   d.mode.FrameBufferBase += 0x10000000;
   handoff();
   assert(!is_armed() && !armed(image));
-  mFramebufferAbove4g = FramebufferPrompt;
+  setting = FramebufferPrompt;
   pci_count = 0;
 }
 
@@ -473,7 +474,7 @@ static void test_high_framebuffer(void) {
   d.edid = (EFI_EDID_ACTIVE_PROTOCOL){ sizeof(edid), edid };
   assert(PrepareVbeDisplay() == EFI_SUCCESS && d.mode.Mode == 0);
   assert(!CanDescribeVbeMode() && GopFrameFits(MAX_UINT64));
-  assert(mFramebufferAbove4g == FramebufferPrompt && !prompts);
+  assert(setting == FramebufferPrompt && !prompts);
 
   // A VGA compatible card gets mode 12h without a question. Never advertise 0x02000000.
   assert(armed(image) == 1 && no_modes() && !prompts);
@@ -499,7 +500,7 @@ static void test_high_framebuffer(void) {
   devices[0].Hdr.ClassCode[1] = 0x80;
   if (!setjmp(powered_off)) {
     keys = "xS";
-    PlanVideo(&unused);
+    PlanVideo(setting, &unused);
     abort();
   }
   assert(prompts == 1 && shutdowns == 1 && !*keys);
@@ -525,15 +526,15 @@ static void test_high_framebuffer(void) {
   bar.AddrLen = MAX_UINT64; // The range would wrap.
   assert(plan("c") == VideoNone && prompts == 3);
   // The ini setting answers in advance.
-  mFramebufferAbove4g = ParseFramebufferAbove4g("continue");
+  setting = ParseFramebufferAbove4g("continue");
   assert(!armed(image) && no_modes() && prompts == 3);
   handoff();
   assert(!is_armed() && no_modes());
-  mFramebufferAbove4g = ParseFramebufferAbove4g("relocate");
+  setting = ParseFramebufferAbove4g("relocate");
   assert(plan("c") == VideoNone && prompts == 4 && shutdowns == 1);
   // A surface that wraps the address space is not a high framebuffer.
   d.mode.FrameBufferBase = MAX_UINT64 - 1;
-  assert(PlanVideo(&unused) == EFI_UNSUPPORTED && prompts == 4);
+  assert(PlanVideo(setting, &unused) == EFI_UNSUPPORTED && prompts == 4);
   d.edid.Edid = NULL;
   pci_count = 0;
 }

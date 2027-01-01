@@ -20,13 +20,6 @@
 STATIC EFI_HANDLE  mVbeOutput;
 
 
-/**
-  -----------------------------------------------------------------------------
-  Local method implementations.
-  -----------------------------------------------------------------------------
-**/
-
-
 /** Snapshot the active physical mode. GOP owns both Mode and Info. **/
 BOOLEAN
 ReadGopMode (
@@ -38,7 +31,6 @@ ReadGopMode (
 
   // SetMode may replace either pointer, even on an unsuccessful switch.
   ZeroMem (&mDisplayInfo, sizeof (mDisplayInfo));
-  mDisplayInfo.Initialized = TRUE;
   if ((Gop == NULL) || (Gop->Mode == NULL)) {
     return FALSE;
   }
@@ -51,8 +43,6 @@ ReadGopMode (
 
   Info = Mode->Info;
   mDisplayInfo.GOP                   = Gop;
-  mDisplayInfo.Protocol              = GOP;
-  mDisplayInfo.AdapterFound          = TRUE;
   mDisplayInfo.HorizontalResolution  = Info->HorizontalResolution;
   mDisplayInfo.VerticalResolution    = Info->VerticalResolution;
   mDisplayInfo.PixelFormat           = Info->PixelFormat;
@@ -60,122 +50,6 @@ ReadGopMode (
   mDisplayInfo.FrameBufferBase       = Mode->FrameBufferBase;
   mDisplayInfo.FrameBufferSize       = Mode->FrameBufferSize;
   return TRUE;
-}
-
-
-/**
-  Scans the system for Graphics Output Protocol (GOP) and
-  Universal Graphic Adapter (UGA) compatible adapters/GPUs.
-  If one is found, vital information about its video mode is
-  retrieved and stored for later use.
-
-  @retval EFI_SUCCESS     An adapter was found and its current
-                          mode parameters stored in mDisplayInfo
-                          global variable.
-  @retval other           No compatible adapters were found or
-                          their mode parameters could not be
-                          retrieved.
-
-**/
-EFI_STATUS
-InitializeDisplay (
-  VOID
-  )
-{
-  EFI_STATUS    Status;
-  UINT32        Temp1;
-  UINT32        Temp2;
-
-  // Sets AdapterFound = FALSE and Protocol = NONE
-  ZeroMem (&mDisplayInfo, sizeof (DISPLAY_INFO));
-
-  //
-  // Try a GOP adapter first.
-  //
-  Status = gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&mDisplayInfo.GOP);
-  if (EFI_ERROR (Status)) {
-    Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&mDisplayInfo.GOP);
-  }
-  if (!EFI_ERROR (Status) && ReadGopMode (mDisplayInfo.GOP)) {
-    return EFI_SUCCESS;
-  }
-
-  //
-  // Try a UGA adapter.
-  //
-  mDisplayInfo.GOP = NULL;
-  Status = gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiUgaDrawProtocolGuid, (VOID **)&mDisplayInfo.UGA);
-  if (EFI_ERROR (Status)) {
-    Status = gBS->LocateProtocol (&gEfiUgaDrawProtocolGuid, NULL, (VOID **)&mDisplayInfo.UGA);
-  }
-  if (!EFI_ERROR (Status)) {
-    PrintDebug (L"Found a UGA display adapter\n");
-    Status = mDisplayInfo.UGA->GetMode (
-                                  mDisplayInfo.UGA,
-                                  &mDisplayInfo.HorizontalResolution,
-                                  &mDisplayInfo.VerticalResolution,
-                                  &Temp1,
-                                  &Temp2
-                                  );
-    if (EFI_ERROR (Status)) {
-      PrintError (L"Unable to get current UGA mode (error: %r)\n", Status);
-      mDisplayInfo.UGA = NULL;
-      goto Exit;
-    } else {
-      PrintDebug (L"Received current UGA mode information\n");
-    }
-
-    mDisplayInfo.PixelFormat   = PixelBlueGreenRedReserved8BitPerColor; // default for UGA
-    // TODO: find framebuffer base
-    // TODO: find scanline length
-    // https://github.com/coreos/grub/blob/master/grub-core%2Fvideo%2Fefi_uga.c
-    mDisplayInfo.Protocol      = UGA;
-    mDisplayInfo.AdapterFound  = TRUE;
-  } else {
-    PrintDebug (L"UGA display adapter not found\n");
-  }
-
-  Exit:
-
-  if (!mDisplayInfo.AdapterFound) {
-    PrintError (L"No display adapters found\n", Status);
-  }
-
-  mDisplayInfo.Initialized    = TRUE;
-
-  return Status;
-}
-
-
-/**
-  -----------------------------------------------------------------------------
-  Exported method implementations.
-  -----------------------------------------------------------------------------
-**/
-
-/**
-  Performs the initial scan for graphics adapters if one
-  has not been performed yet and returns a simple TRUE/FALSE
-  information if one has been found and information about
-  it is ready for use in the global mDisplayInfo variable.
-
-  @retval TRUE    An adapter has been found and its current
-                  mode parameters stored in mDisplayInfo
-                  global variable.
-  @retval other   No compatible adapters were found or
-                  their mode parameters could not be
-                  retrieved.
-
-**/
-EFI_STATUS
-EnsureDisplayAvailable (
-  VOID
-  )
-{
-  if (!mDisplayInfo.Initialized) {
-    InitializeDisplay ();
-  }
-  return (mDisplayInfo.AdapterFound && (mDisplayInfo.Protocol != NONE)) ? EFI_SUCCESS : EFI_NOT_FOUND;
 }
 
 
@@ -272,8 +146,7 @@ GopFrameFits (
   UINT32 Pitch;
   UINT32 Bytes;
 
-  if ((mDisplayInfo.Protocol != GOP) ||
-      !UsableLayout (mDisplayInfo.HorizontalResolution, mDisplayInfo.VerticalResolution,
+  if (!UsableLayout (mDisplayInfo.HorizontalResolution, mDisplayInfo.VerticalResolution,
                      mDisplayInfo.PixelsPerScanLine, mDisplayInfo.PixelFormat)) {
     return FALSE;
   }
@@ -393,7 +266,7 @@ TryVbeOutput (
     SwitchVideoMode (0, 0);
     if (!CanDescribeVbeMode ()) {
       // Remember the first high output but prefer any usable linear VBE
-      // mode. Only the PCI checks in BuildVbeImage can enable planar VGA.
+      // mode. Only the PCI checks in PlanVideo can enable planar VGA.
       if ((mVbeOutput == NULL) && GopFrameFits (MAX_UINT64)) {
         mVbeOutput = Handle;
       }
@@ -464,11 +337,8 @@ Found:
 }
 
 
-/**
-  Prints important information about the currently running video
-  mode. Initializes adapters if they have not yet been detected.
-
-**/
+/** Log the mode and the alternatives of the output that PrepareVbeDisplay
+    has selected. **/
 VOID
 PrintVideoInfo (
   VOID
@@ -480,11 +350,6 @@ PrintVideoInfo (
   UINTN                                 SizeOfInfo;
   EFI_STATUS                            Status;
 
-  if (EFI_ERROR (EnsureDisplayAvailable ())) {
-    PrintDebug (L"No display adapters found, unable to print display information\n");
-    return;
-  }
-
   PrintDebug (L"Current mode:\n");
   PrintDebug (L"  HorizontalResolution = %u\n", mDisplayInfo.HorizontalResolution);
   PrintDebug (L"  VerticalResolution = %u\n", mDisplayInfo.VerticalResolution);
@@ -494,7 +359,7 @@ PrintVideoInfo (
   PrintDebug (L"  FrameBufferSize = %u\n", mDisplayInfo.FrameBufferSize);
 
   // Query available modes.
-  if ((mDisplayInfo.Protocol == GOP) && (mDisplayInfo.GOP->QueryMode != NULL)) {
+  if (mDisplayInfo.GOP->QueryMode != NULL) {
     MaxMode = mDisplayInfo.GOP->Mode->MaxMode;
     PrintDebug (L"Available modes (MaxMode = %u):\n", MaxMode);
     for (i = 0; i < MaxMode; i++) {

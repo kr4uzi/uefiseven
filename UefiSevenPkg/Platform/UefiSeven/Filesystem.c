@@ -433,34 +433,34 @@ CheckBootMgrGuid (
 }
 
 
+/** Load and start the Windows boot manager. Image receives the handle of an
+    image that can still be loaded afterwards. The caller unloads it. **/
 EFI_STATUS
 Launch (
-  IN  CHAR16  *FilePath,
-  IN  VOID    (*WaitForEnterCallback) (BOOLEAN)
+  IN  EFI_HANDLE  Device,
+  IN  CHAR16      *FilePath,
+  IN  VOID        (*WaitForEnterCallback) (BOOLEAN),
+  OUT EFI_HANDLE  *Image
   )
 {
   EFI_STATUS                  Status;
   EFI_DEVICE_PATH_PROTOCOL    *FilePathOnDevice;
-  EFI_HANDLE                  FileImageHandle = NULL;
-  EFI_LOADED_IMAGE_PROTOCOL   *FileImageInfo;
-
-  if ((FilePath == NULL) || (mUefiSevenImageInfo == NULL) || (mUefiSevenImage == NULL)) {
-    return EFI_INVALID_PARAMETER;
-  }
+  EFI_LOADED_IMAGE_PROTOCOL   *ImageInfo;
 
   //
   // Try to load the image first.
   //
-  FilePathOnDevice = FileDevicePath (mUefiSevenImageInfo->DeviceHandle, FilePath);
+  *Image = NULL;
+  FilePathOnDevice = FileDevicePath (Device, FilePath);
   if (FilePathOnDevice == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
-  Status = gBS->LoadImage (TRUE, mUefiSevenImage, FilePathOnDevice, NULL, 0, &FileImageHandle);
+  Status = gBS->LoadImage (TRUE, gImageHandle, FilePathOnDevice, NULL, 0, Image);
   FreePool (FilePathOnDevice);
   if (EFI_ERROR (Status)) {
-    // A policy rejection can still return an allocated, non-startable image.
-    if ((Status == EFI_SECURITY_VIOLATION) && (FileImageHandle != NULL)) {
-      gBS->UnloadImage (FileImageHandle);
+    // Only a policy rejection still returns an allocated, non-startable image.
+    if (Status != EFI_SECURITY_VIOLATION) {
+      *Image = NULL;
     }
     PrintError (L"Unable to load '%s' (error: %r)\n", FilePath, Status);
     return Status;
@@ -468,24 +468,18 @@ Launch (
   PrintDebug (L"Loaded '%s'\n", FilePath);
 
   //
-  // Make sure this is a valid EFI loader and fill in the options.
+  // Make sure this is a valid EFI loader.
   //
-  Status = gBS->HandleProtocol (FileImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&FileImageInfo);
+  Status = gBS->HandleProtocol (*Image, &gEfiLoadedImageProtocolGuid, (VOID **)&ImageInfo);
   if (EFI_ERROR (Status)) {
-    gBS->UnloadImage (FileImageHandle);
     return Status;
   }
-  if ((FileImageInfo->ImageCodeType != EfiLoaderCode)
-    || (FileImageInfo->ImageSize > MAX_UINTN)
-    || EFI_ERROR (CheckBootMgrGuid ((UINT8 *)FileImageInfo->ImageBase, (UINTN)FileImageInfo->ImageSize))
-    )
-  {
+  if ((ImageInfo->ImageCodeType != EfiLoaderCode) || (ImageInfo->ImageSize > MAX_UINTN) ||
+      EFI_ERROR (CheckBootMgrGuid ((UINT8 *)ImageInfo->ImageBase, (UINTN)ImageInfo->ImageSize))) {
     PrintError (L"Expected a Windows boot manager image\n");
-    gBS->UnloadImage (FileImageHandle);
     return EFI_UNSUPPORTED;
-  } else {
-    PrintDebug (L"Found the Windows boot manager GUID\n");
   }
+  PrintDebug (L"Found the Windows boot manager GUID\n");
 
   if (WaitForEnterCallback != NULL) {
     WaitForEnterCallback (TRUE);
@@ -494,9 +488,13 @@ Launch (
   //
   // Launch!
   //
-  Status = gBS->StartImage (FileImageHandle, NULL, NULL);
+  Status = gBS->StartImage (*Image, NULL, NULL);
   if (EFI_ERROR (Status)) {
+    // Firmware can refuse to start an image, which then stays loaded.
     PrintError (L"Unable to start image (error: %r)\n", Status);
+  } else {
+    // Firmware has unloaded the application when it returned.
+    *Image = NULL;
   }
 
   return Status;

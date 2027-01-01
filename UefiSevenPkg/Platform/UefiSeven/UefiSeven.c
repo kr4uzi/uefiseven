@@ -32,18 +32,19 @@
 **/
 
 
-DISPLAY_INFO                mDisplayInfo;
-EFI_HANDLE                  mUefiSevenImage       = NULL;
-EFI_LOADED_IMAGE_PROTOCOL   *mUefiSevenImageInfo  = NULL;
-BOOLEAN                     mVerboseMode          = FALSE;
-BOOLEAN                     mForceFakeVesa        = FALSE;
-FRAMEBUFFER_ABOVE_4G        mFramebufferAbove4g   = FramebufferPrompt;
-BOOLEAN                     mLogToFile            = FALSE;
-CHAR16                      *mEfiFilePath         = NULL;
-EFI_FILE_HANDLE             mVolumeRoot           = NULL;
-EFI_FILE_HANDLE             mLogFileHandle        = NULL;
+// Where messages go.
+STATIC BOOLEAN          mVerboseMode    = FALSE;
+STATIC BOOLEAN          mLogToFile      = FALSE;
+STATIC EFI_FILE_HANDLE  mLogFileHandle  = NULL;
+
+// The ExitBootServices notification needs these four.
+DISPLAY_INFO  mDisplayInfo;
 // What the handler's record says. Leaving boot services can only reduce it.
-VIDEO_PLAN                  mVideoPlan            = VideoNone;
+VIDEO_PLAN    mVideoPlan  = VideoNone;
+// Bytes from the GOP base to the end of the matching PCI aperture, and
+// the base that this was checked for.
+STATIC UINT64                mLegacyVgaBytes;
+STATIC EFI_PHYSICAL_ADDRESS  mVgaBase;
 
 
 STATIC_ASSERT (sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO) == VBE_RECORD_OFFSET, "Wrong record offset");
@@ -67,15 +68,14 @@ STATIC_ASSERT (OFFSET_OF (VBE_RECORD, Flags) == 12, "Record differs from Int10hH
 #define BDA_VIDEO_MODE   0x449
 #define VIDEO_MODE_NONE  0xFF
 
+// Places in page zero.
+#define INT10H_VECTOR  ((IVT_ENTRY *)(UINTN)(IVT_ADDRESS + 0x10 * sizeof (IVT_ENTRY)))
+#define VIDEO_MODE     ((UINT8 *)(UINTN)(IVT_ADDRESS + BDA_VIDEO_MODE))
+
 // Windows runs INT 10h code on a copy of low memory that holds 0x90000 to
 // 0x9FFFF, but nothing between the BIOS data area and that range.
 #define HANDLER_PAGE_FIRST  0x90000
 #define HANDLER_PAGE_LAST   0x9F000
-
-// Bytes from the GOP base to the end of the matching PCI aperture, and
-// the base that this was checked for.
-STATIC UINT64                mLegacyVgaBytes;
-STATIC EFI_PHYSICAL_ADDRESS  mVgaBase;
 
 // Shown through PrintError, which formats into DEBUG_MESSAGE_LENGTH characters.
 STATIC CONST CHAR16  mAbove4gPrompt[] =
@@ -265,7 +265,8 @@ AskFramebufferAbove4g (
 /** Collect the facts for DecideVideo and ask the user if it says so. **/
 EFI_STATUS
 PlanVideo (
-  OUT VIDEO_PLAN  *Plan
+  IN  FRAMEBUFFER_ABOVE_4G  Choice,
+  OUT VIDEO_PLAN            *Plan
   )
 {
   BOOLEAN  Linear;
@@ -278,7 +279,7 @@ PlanVideo (
   Linear = CanDescribeVbeMode ();
   // The PCI bus is examined only if mode 12h would be armed.
   Vga    = !Linear && IsVgaCompatible ();
-  *Plan  = DecideVideo (Linear, Vga, mFramebufferAbove4g);
+  *Plan  = DecideVideo (Linear, Vga, Choice);
   if (*Plan == VideoAsk) {
     *Plan = DecideVideo (Linear, Vga, AskFramebufferAbove4g ());
   }
@@ -309,14 +310,6 @@ BuildVbeImage (
       (Target < EFI_PAGE_SIZE) || ((Target & 0xF) != 0) ||
       (Target > 0x100000 - sizeof (INT10H_HANDLER))) {
     return EFI_INVALID_PARAMETER;
-  }
-
-  //
-  // Get basic video hardware information first.
-  //
-  if (EFI_ERROR (EnsureDisplayAvailable ())) {
-    PrintError (L"No display adapters were found, unable to fill in VESA information\n");
-    return EFI_NOT_FOUND;
   }
 
   // Never describe a surface that changed after the plan was made.
@@ -626,6 +619,30 @@ typedef struct {
   UINT8    Bytes[sizeof (INT10H_HANDLER)];
 } VIDEO_ROM_BACKUP;
 
+// Everything that UefiSeven has changed for the handler and the launch, in
+// this order. Zero means unchanged. RollBack undoes it.
+typedef struct {
+  EFI_PHYSICAL_ADDRESS  Page;             // reserved for the handler
+  VIDEO_ROM_BACKUP      Rom;              // used instead if no page is free
+  EFI_EVENT             ModeEvent;
+  BOOLEAN               PageZeroChanged;  // the next three are what it held
+  VBE_RECORD            OldRecord;
+  UINT8                 OldVideoMode;
+  IVT_ENTRY             OldVector;
+  BOOLEAN               Active;           // the vector leads to the handler
+  EFI_HANDLE            LoadedImage;
+
+  // Where the handler and its record are.
+  IVT_ENTRY             Vector;
+  VBE_RECORD            *Record;
+} INSTALLATION;
+
+// What the user has configured, apart from where messages go.
+typedef struct {
+  BOOLEAN               ForceFakeVesa;
+  FRAMEBUFFER_ABOVE_4G  FramebufferAbove4g;
+} SETTINGS;
+
 
 /** Keep the bytes that the handler will replace and make the video ROM
     area writable. **/
@@ -767,80 +784,407 @@ WaitForEnterAndStall (
 }
 
 
+/** Find the volume that UefiSeven was started from and its path there. **/
+STATIC
+EFI_STATUS
+LocateSelf (
+  IN  EFI_HANDLE       ImageHandle,
+  OUT EFI_HANDLE       *Device,
+  OUT EFI_FILE_HANDLE  *Volume,
+  OUT CHAR16           **Path
+  )
+{
+  EFI_STATUS                 Status;
+  EFI_LOADED_IMAGE_PROTOCOL  *Self;
+  EFI_FILE_IO_INTERFACE      *FileSystem;
+
+  Status = gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Self);
+  if (EFI_ERROR (Status)) {
+    PrintError (L"Unable to locate EFI_LOADED_IMAGE_PROTOCOL, aborting\n");
+    return Status;
+  }
+  *Device = Self->DeviceHandle;
+
+  Status = gBS->HandleProtocol (*Device, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&FileSystem);
+  if (EFI_ERROR (Status)) {
+    PrintError (L"Unable to find simple file system protocol (error: %r)\n", Status);
+    return Status;
+  }
+  Status = FileSystem->OpenVolume (FileSystem, Volume);
+  if (EFI_ERROR (Status)) {
+    PrintError (L"Unable to open volume (error: %r)\n", Status);
+    return Status;
+  }
+
+  *Path = ConvertDevicePathToText (Self->FilePath, FALSE, FALSE);
+  if ((*Path == NULL) || (PathCleanUpDirectories (*Path) == NULL)) {
+    PrintError (L"Unable to locate self-path, aborting\n");
+    return EFI_NOT_FOUND;
+  }
+  return EFI_SUCCESS;
+}
+
+
+STATIC
 BOOLEAN
-ReadConfig (
-  VOID
+IsEnabled (
+  IN VOID   *Ini,
+  IN CHAR8  *Key
+  )
+{
+  UINTN  Value;
+
+  return (BOOLEAN)(!EFI_ERROR (GetDecimalUintnFromDataFile (Ini, "config", Key, &Value)) && (Value == 1));
+}
+
+
+/** Read UefiSeven.ini from the directory that UefiSeven is in. **/
+STATIC
+BOOLEAN
+ReadIniFile (
+  IN  EFI_FILE_HANDLE  Volume,
+  IN  CHAR16           *OwnPath,
+  OUT SETTINGS         *Settings
   )
 {
   EFI_STATUS  Status;
-  CHAR16      *FilePath = NULL;
+  CHAR16      *FilePath;
   UINT8       *FileContents;
   UINTN       FileBytes;
-  VOID        *Context;
-  UINTN       Num;
+  VOID        *Ini;
   CHAR8       *Value;
 
-  if (mEfiFilePath == NULL) {
+  Status = GetFilenameInSameDirectory (OwnPath, L"UefiSeven.ini", (VOID **)&FilePath);
+  if (EFI_ERROR (Status)) {
     return FALSE;
   }
-
-  //
-  // Preferred UefiSeven.ini, instead of bootx64.ini / bootmgfw.ini.
-  //
-  // Check if <MyName>.ini exists
-  //Status = ChangeExtension (mEfiFilePath, L"ini", (VOID **)&FilePath);
-  // Check if UefiSeven.ini exists
-  Status = GetFilenameInSameDirectory (mEfiFilePath, L"UefiSeven.ini", (VOID **)&FilePath);
-
-  if (EFI_ERROR (Status) || (FilePath == NULL) || !FileExists (mVolumeRoot, FilePath)) {
-    if (FilePath != NULL) {
-      FreePool (FilePath);
-    }
-    return FALSE;
-  }
-
-  // Read file contents.
-  Status = FileRead (mVolumeRoot, FilePath, (VOID **)&FileContents, &FileBytes);
+  Status = FileRead (Volume, FilePath, (VOID **)&FileContents, &FileBytes);
   FreePool (FilePath);
   if (EFI_ERROR (Status)) {
     return FALSE;
   }
 
-  Context = OpenIniFile (FileContents, FileBytes);
-  if (Context == NULL) {
-    FreePool (FileContents);
+  Ini = OpenIniFile (FileContents, FileBytes);
+  if (Ini != NULL) {
+    Settings->ForceFakeVesa      = IsEnabled (Ini, "force_fakevesa");
+    Status                       = GetStringFromDataFile (Ini, "config", "framebuffer_above_4g", &Value);
+    Settings->FramebufferAbove4g = ParseFramebufferAbove4g (EFI_ERROR (Status) ? NULL : Value);
+    mVerboseMode                 = IsEnabled (Ini, "verbose");
+    mLogToFile                   = IsEnabled (Ini, "logfile");
+    CloseIniFile (Ini);
+  }
+  FreePool (FileContents);
+  return (BOOLEAN)(Ini != NULL);
+}
+
+
+STATIC
+BOOLEAN
+HasMarkerFile (
+  IN EFI_FILE_HANDLE  Volume,
+  IN CHAR16           *OwnPath,
+  IN CHAR16           *Name
+  )
+{
+  CHAR16   *FilePath;
+  BOOLEAN  Exists;
+
+  if (EFI_ERROR (GetFilenameInSameDirectory (OwnPath, Name, (VOID **)&FilePath))) {
     return FALSE;
+  }
+  Exists = FileExists (Volume, FilePath);
+  FreePool (FilePath);
+  return Exists;
+}
+
+
+/** Read the settings and prepare the log, so that every later message goes
+    where the user wants it. **/
+STATIC
+VOID
+ReadConfiguration (
+  IN  EFI_FILE_HANDLE  Volume,
+  IN  CHAR16           *OwnPath,
+  OUT SETTINGS         *Settings
+  )
+{
+  EFI_STATUS     Status;
+  CHAR16         *LogFilePath;
+  EFI_INPUT_KEY  Key;
+
+  // Without an ini file, old marker files next to UefiSeven count.
+  if (!ReadIniFile (Volume, OwnPath, Settings)) {
+    Settings->ForceFakeVesa      = HasMarkerFile (Volume, OwnPath, L"UefiSeven.force_fakevesa");
+    Settings->FramebufferAbove4g = FramebufferPrompt;
+    mVerboseMode                 = HasMarkerFile (Volume, OwnPath, L"UefiSeven.verbose");
+  }
+
+  if (mLogToFile) {
+    mLogToFile = FALSE;
+    Status = GetFilenameInSameDirectory (OwnPath, L"UefiSeven.log", (VOID **)&LogFilePath);
+    if (!EFI_ERROR (Status)) {
+      Status = OpenLogFile (Volume, LogFilePath, &mLogFileHandle);
+      FreePool (LogFilePath);
+    }
+    if (EFI_ERROR (Status)) {
+      PrintError (L"Cannot open UefiSeven.log next to the EFI loader (%r)\n", Status);
+    } else {
+      mLogToFile = TRUE;
+    }
+  }
+
+  // Pressing 'v' also turns on verbose mode.
+  if (!mVerboseMode) {
+    Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
+    mVerboseMode = (BOOLEAN)(!EFI_ERROR (Status) && (Key.UnicodeChar == L'v'));
+  }
+}
+
+
+STATIC
+VOID
+PrintBanner (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  EFI_GUID    Global = EFI_GLOBAL_VARIABLE;
+  UINT8       Enabled;
+  UINTN       Size = sizeof (Enabled);
+
+  PrintDebug (L"UefiSeven %s\n", VERSION);
+  if (mLogToFile || mVerboseMode) {
+    Status = gST->RuntimeServices->GetVariable (L"SecureBoot", &Global, NULL, &Size, &Enabled);
+    if (!EFI_ERROR (Status) && (Size == sizeof (Enabled))) {
+      PrintDebug (L"SecureBoot=%u\n", (UINT32)Enabled);
+    }
+  }
+  if (mVerboseMode) {
+    PrintDebug (L"You are running in verbose mode, press Enter to continue\n");
+    WaitForEnter (FALSE);
+  }
+}
+
+
+/** Only install a handler if we own the IVT page. In particular, a forced
+    replacement must never release a firmware-owned allocation. **/
+STATIC
+BOOLEAN
+NeedsHandler (
+  IN EFI_STATUS  PageZeroStatus,
+  IN BOOLEAN     Force
+  )
+{
+  IVT_ENTRY  Entry;
+
+  Entry = *INT10H_VECTOR;
+  if ((!Force || EFI_ERROR (PageZeroStatus)) && HasVideoHandler (Entry)) {
+    PrintDebug (L"Preserving existing Int10h handler at %04x:%04x\n", Entry.Segment, Entry.Offset);
+    return FALSE;
+  }
+  if (EFI_ERROR (PageZeroStatus)) {
+    PrintError (L"Cannot claim IVT page (%r). Leaving video memory unchanged.\n", PageZeroStatus);
+    return FALSE;
+  }
+  return TRUE;
+}
+
+
+/** Select the output that the handler describes. **/
+STATIC
+BOOLEAN
+PrepareDisplay (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  Status = PrepareVbeDisplay ();
+  if (EFI_ERROR (Status)) {
+    PrintError (L"No usable GOP framebuffer (%r). Skipping the video shim.\n", Status);
+    return FALSE;
+  }
+  if (mVerboseMode || mLogToFile) {
+    PrintVideoInfo ();
+  }
+  return TRUE;
+}
+
+
+/** Choose the place for the handler and the video plan, and copy the
+    handler there. Nothing leads to it yet. **/
+STATIC
+EFI_STATUS
+PlaceHandler (
+  IN     FRAMEBUFFER_ABOVE_4G  Choice,
+  IN OUT INSTALLATION          *State
+  )
+{
+  EFI_STATUS            Status;
+  EFI_PHYSICAL_ADDRESS  Target;
+  UINT8                 Image[sizeof (INT10H_HANDLER)];
+
+  // A reserved page leaves the video ROM untouched on systems with free
+  // low RAM.
+  Status = ReserveHandlerPage (&Target);
+  if (!EFI_ERROR (Status)) {
+    State->Page   = Target;
+    State->Record = (VBE_RECORD *)(UINTN)(Target + VBE_RECORD_OFFSET);
+    PrintDebug (L"Reserved a low memory page for Int10h at %Lx\n", Target);
+  } else {
+    Target        = VGA_ROM_ADDRESS;
+    State->Record = (VBE_RECORD *)(UINTN)(IVT_ADDRESS + BDA_VBE_RECORD);
+    PrintDebug (L"No low memory page (%r). Trying the fixed video ROM location.\n", Status);
+  }
+  State->Vector.Segment = (UINT16)(Target >> 4);
+  State->Vector.Offset  = VBE_ENTRY_OFFSET;
+
+  Status = PlanVideo (Choice, &mVideoPlan);
+  if (!EFI_ERROR (Status)) {
+    Status = BuildVbeImage (Image, sizeof (Image), Target, mVideoPlan);
+  }
+  if (EFI_ERROR (Status)) {
+    // The surface changed after selection.
+    PrintError (L"Cannot build VBE image (%r), leaving vector unchanged\n", Status);
+    return Status;
+  }
+  PrintDebug (L"Video plan: %s\n",
+    (mVideoPlan == VideoLinear) ? L"linear VBE mode" :
+    (mVideoPlan == VideoMode12h) ? L"framebuffer above 4 GiB, no VBE modes, VGA mode 12h armed" :
+    L"framebuffer above 4 GiB, no video modes");
+
+  if (State->Page == 0) {
+    Status = OpenVideoRom (&State->Rom);
+    if (EFI_ERROR (Status)) {
+      PrintError (L"No low memory page or writable video ROM available\n");
+      return Status;
+    }
+  }
+  if (!WriteAndVerify ((VOID *)(UINTN)Target, Image, sizeof (Image))) {
+    PrintError (L"Int10h image readback failed, leaving vector unchanged\n");
+    return EFI_DEVICE_ERROR;
+  }
+  if ((State->Page == 0) && EFI_ERROR (EnsureMemoryLock (Target, (UINT32)VGA_ROM_SIZE, LOCK))) {
+    PrintDebug (L"Unable to lock VGA ROM memory at %Lx\n", Target);
+  }
+  return EFI_SUCCESS;
+}
+
+
+/** Write the record, keep it current until boot services end and point the
+    INT 10h vector to the handler. **/
+STATIC
+EFI_STATUS
+ActivateHandler (
+  IN OUT INSTALLATION  *State
+  )
+{
+  EFI_STATUS  Status;
+
+  // Nothing but the record changes from here on, even if the GOP mode does.
+  Status = gBS->CreateEvent (EVT_SIGNAL_EXIT_BOOT_SERVICES, TPL_NOTIFY, RefreshVbeRecord,
+                            State->Record, &State->ModeEvent);
+  if (EFI_ERROR (Status)) {
+    PrintError (L"Cannot track the final GOP mode (%r)\n", Status);
+    return Status;
+  }
+
+  CopyMem (&State->OldRecord, State->Record, sizeof (State->OldRecord));
+  State->OldVideoMode    = *VIDEO_MODE;
+  State->OldVector       = *INT10H_VECTOR;
+  State->PageZeroChanged = TRUE;
+
+  BuildVbeRecord (State->Record, mVideoPlan);
+  // Firmware can leave anything in the BIOS data area, including 12h.
+  *VIDEO_MODE = VIDEO_MODE_NONE;
+  if (!WriteAndVerify (INT10H_VECTOR, &State->Vector, sizeof (State->Vector))) {
+    PrintError (L"Int10h IVT readback failed\n");
+    return EFI_DEVICE_ERROR;
+  }
+  State->Active = TRUE;
+  PrintDebug (L"Int10h IVT entry modified to point at %04x:%04x\n", State->Vector.Segment, State->Vector.Offset);
+  PrintDebug (L"Pre-boot Int10h sanity check success\n");
+  return EFI_SUCCESS;
+}
+
+
+/** Undo what State records, last change first, unless Windows has taken
+    over. Runs after a failed step and again when the boot manager returns,
+    so everything is undone only once. **/
+STATIC
+VOID
+RollBack (
+  IN OUT INSTALLATION  *State
+  )
+{
+  if (State->LoadedImage != NULL) {
+    // An image that did run is gone, and firmware rejects its handle.
+    gBS->UnloadImage (State->LoadedImage);
+    State->LoadedImage = NULL;
+  }
+  if (State->ModeEvent != NULL) {
+    gBS->CloseEvent (State->ModeEvent);
+    State->ModeEvent = NULL;
+  }
+  // Do not leave a dangling vector, or take the handler away if the child
+  // installed another one.
+  if (State->Active && (CompareMem (INT10H_VECTOR, &State->Vector, sizeof (State->Vector)) != 0)) {
+    return;
+  }
+  State->Active = FALSE;
+  if (State->PageZeroChanged) {
+    *INT10H_VECTOR = State->OldVector;
+    *VIDEO_MODE    = State->OldVideoMode;
+    CopyMem (State->Record, &State->OldRecord, sizeof (State->OldRecord));
+    State->PageZeroChanged = FALSE;
+  }
+  RestoreVideoRom (&State->Rom);
+  if (State->Page != 0) {
+    gBS->FreePages (State->Page, 1);
+    State->Page = 0;
+  }
+}
+
+
+/** Start <own name>.original.efi. Returns only if that returns or fails. **/
+STATIC
+EFI_STATUS
+LaunchBootManager (
+  IN  EFI_HANDLE  Device,
+  IN  CHAR16      *OwnPath,
+  OUT EFI_HANDLE  *Image
+  )
+{
+  EFI_STATUS     Status;
+  CHAR16         *LaunchPath;
+  EFI_INPUT_KEY  Key;
+
+  //
+  // Let LoadImage report the actual error. Opening the path separately
+  // gives a misleading "missing" message for permission or media failures.
+  //
+  Status = ChangeExtension (OwnPath, L"original.efi", (VOID **)&LaunchPath);
+  if (EFI_ERROR (Status)) {
+    PrintError (L"Cannot determine the original boot manager path (%r)\n", Status);
+    return Status;
   }
 
   //
-  // Check if we should force fakevesa
+  // Make it possible to enter Windows Boot Manager. In verbose mode, Launch
+  // waits and leaves the time to press F8.
   //
-  Status          = GetDecimalUintnFromDataFile (Context, "config", "force_fakevesa", &Num);
-  mForceFakeVesa  = (!EFI_ERROR (Status) && (Num == 1));
+  if (!mVerboseMode) {
+    Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
+    if (!EFI_ERROR (Status) && (Key.ScanCode == SCAN_F8)) {
+      PrintError (L"F8 keypress detected, switching to text mode\n");
+      PrintError (L"Press Enter to continue and then immediately press F8 again\n");
+      WaitForEnterAndStall (FALSE);
+    }
+  }
 
-  //
-  // Check what to do with a framebuffer above 4 GiB and no VGA
-  //
-  Status              = GetStringFromDataFile (Context, "config", "framebuffer_above_4g", &Value);
-  mFramebufferAbove4g = ParseFramebufferAbove4g (EFI_ERROR (Status) ? NULL : Value);
-
-  //
-  // Check if we should run in verbose mode
-  //
-  Status          = GetDecimalUintnFromDataFile (Context, "config", "verbose", &Num);
-  mVerboseMode    = (!EFI_ERROR (Status) && (Num == 1));
-
-  //
-  // Check if we should log to file
-  //
-  Status          = GetDecimalUintnFromDataFile (Context, "config", "logfile", &Num);
-  mLogToFile      = (!EFI_ERROR (Status) && (Num == 1));
-
-  CloseIniFile (Context);
-
-  FreePool (FileContents);
-
-  return TRUE;
+  Status = Launch (Device, LaunchPath, mVerboseMode ? &WaitForEnterAndStall : NULL, Image);
+  FreePool (LaunchPath);
+  return Status;
 }
 
 
@@ -850,8 +1194,8 @@ ReadConfig (
   @param[in] ImageHandle    The firmware allocated handle for the EFI image.
   @param[in] SystemTable    A pointer to the EFI System Table.
 
-  @retval EFI_SUCCESS       VGA ROM shim has been installed successfully
-                            or it was found not to be required.
+  @retval EFI_SUCCESS       The boot manager was started and has returned
+                            without an error.
   @retval other             Some error occured during execution.
 
 **/
@@ -862,303 +1206,52 @@ UefiMain (
   IN EFI_SYSTEM_TABLE   *SystemTable
   )
 {
-  EFI_PHYSICAL_ADDRESS    Target;
-  UINT8                   Image[sizeof (INT10H_HANDLER)];
-  IVT_ENTRY               OriginalEntry = { 0, 0 };
-  BOOLEAN                 ReservedPage = FALSE;
-  VIDEO_ROM_BACKUP        Rom;
-  EFI_EVENT               ModeEvent = NULL;
-  IVT_ENTRY               *IvtInt10hHandlerEntry;
-  IVT_ENTRY               NewInt10hHandlerEntry;
-  UINT8                   *VideoMode;
-  UINT8                   OriginalVideoMode = 0;
-  VBE_RECORD              *Record;
-  VBE_RECORD              OriginalRecord;
-  EFI_PHYSICAL_ADDRESS    IvtAddress;
-  EFI_STATUS              Status;
-  EFI_STATUS              IvtAllocationStatus;
-  BOOLEAN                 InstalledHandler = FALSE;
-  EFI_INPUT_KEY           Key;
-  CHAR16                  *LaunchPath = NULL;
-  CHAR16                  *LogFilePath = NULL;
-  CHAR16                  *VerboseFilePath = NULL;
-  CHAR16                  *FFVFilePath = NULL;
-  EFI_FILE_IO_INTERFACE   *Volume;
+  EFI_STATUS            Status;
+  EFI_STATUS            PageZeroStatus;
+  EFI_PHYSICAL_ADDRESS  PageZero = IVT_ADDRESS;
+  EFI_HANDLE            Device;
+  EFI_FILE_HANDLE       Volume   = NULL;
+  CHAR16                *OwnPath = NULL;
+  SETTINGS              Settings;
+  INSTALLATION          State;
 
   //
   // Hold an acquired page zero through Launch even if video setup fails.
   // On OVMF 2025.02, releasing it early can cause bootmgfw error 0xc000000d
   // with an empty INT 10h vector. Never free a firmware-owned page.
   //
-  IvtAddress = IVT_ADDRESS;
-  Rom.Changed = FALSE;
-  IvtAllocationStatus = gBS->AllocatePages (AllocateAddress, EfiBootServicesCode, 1, &IvtAddress);
+  PageZeroStatus = gBS->AllocatePages (AllocateAddress, EfiBootServicesCode, 1, &PageZero);
+  ZeroMem (&State, sizeof (State));
 
-  //
-  // Initialization.
-  //
-  mUefiSevenImage = ImageHandle;
-  Status = gBS->HandleProtocol (mUefiSevenImage, &gEfiLoadedImageProtocolGuid, (VOID **)&mUefiSevenImageInfo);
-  if (EFI_ERROR (Status)) {
-    PrintError (L"Unable to locate EFI_LOADED_IMAGE_PROTOCOL, aborting\n");
-    goto Cleanup;
-  }
-
-  // Open volume where UefiSeven resides.
-  Status = gBS->HandleProtocol (mUefiSevenImageInfo->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Volume);
-  if (EFI_ERROR (Status)) {
-    PrintError (L"Unable to find simple file system protocol (error: %r)\n", Status);
-    goto Cleanup;
-  } else {
-    PrintDebug (L"Found simple file system protocol\n");
-  }
-  Status = Volume->OpenVolume (Volume, &mVolumeRoot);
-  if (EFI_ERROR (Status)) {
-    PrintError (L"Unable to open volume (error: %r)\n", Status);
-    goto Cleanup;
-  }
-
-  mEfiFilePath = ConvertDevicePathToText (mUefiSevenImageInfo->FilePath, FALSE, FALSE);
-  if ((mEfiFilePath == NULL) || (PathCleanUpDirectories (mEfiFilePath) == NULL)) {
-    Status = EFI_NOT_FOUND;
-    PrintError (L"Unable to locate self-path, aborting\n");
-    goto Cleanup;
-  }
-
-  //
-  // Read <config>.ini, fallback to check existence of old UefiSeven.* files.
-  //
-  if (!ReadConfig ()) {
-    //
-    // Check if we should force fakevesa
-    //
-    Status = GetFilenameInSameDirectory (mEfiFilePath, L"UefiSeven.force_fakevesa", (VOID **)&FFVFilePath);
-    if (!EFI_ERROR (Status)) {
-      mForceFakeVesa = FileExists (mVolumeRoot, FFVFilePath);
-      FreePool (FFVFilePath);
-    }
-
-    //
-    // Check if we should run in verbose mode
-    //
-    Status = GetFilenameInSameDirectory (mEfiFilePath, L"UefiSeven.verbose", (VOID **)&VerboseFilePath);
-    if (!EFI_ERROR (Status)) {
-      mVerboseMode = FileExists (mVolumeRoot, VerboseFilePath);
-      FreePool (VerboseFilePath);
-    }
-  }
-
-  if (mLogToFile) {
-    mLogToFile = FALSE;
-    Status = GetFilenameInSameDirectory (mEfiFilePath, L"UefiSeven.log", (VOID **)&LogFilePath);
-    if (!EFI_ERROR (Status)) {
-      Status = OpenLogFile (mVolumeRoot, LogFilePath, &mLogFileHandle);
-      FreePool (LogFilePath);
-    }
-    if (EFI_ERROR (Status)) {
-      PrintError (L"Cannot open UefiSeven.log next to the EFI loader (%r)\n", Status);
-    } else {
-      mLogToFile = TRUE;
-    }
-  }
-
-  //
-  // Check if we should run in verbose mode ('v' is pressed).
-  //
-  if (!mVerboseMode) {
-    Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
-    if (!EFI_ERROR (Status) && (Key.UnicodeChar == L'v')) {
-      mVerboseMode = TRUE;
-    }
-  }
-
-  PrintDebug (L"UefiSeven %s\n", VERSION);
-  if (mLogToFile || mVerboseMode) {
-    EFI_GUID  Global = EFI_GLOBAL_VARIABLE;
-    UINT8     Enabled;
-    UINTN     Size = sizeof (Enabled);
-
-    Status = gST->RuntimeServices->GetVariable (L"SecureBoot", &Global, NULL, &Size, &Enabled);
-    if (!EFI_ERROR (Status) && (Size == sizeof (Enabled))) {
-      PrintDebug (L"SecureBoot=%u\n", (UINT32)Enabled);
-    }
-  }
-
-  if (mVerboseMode) {
-    PrintDebug (L"You are running in verbose mode, press Enter to continue\n");
-    WaitForEnter (FALSE);
-  }
-
-  //
-  // Only install a handler if we own the IVT page. In particular, a
-  // forced replacement must never release a firmware-owned allocation.
-  //
-  IvtInt10hHandlerEntry = (IVT_ENTRY *)(UINTN)IVT_ADDRESS + 0x10;
-  OriginalEntry = *IvtInt10hHandlerEntry;
-  VideoMode = (UINT8 *)(UINTN)IVT_ADDRESS + BDA_VIDEO_MODE;
-  if ((!mForceFakeVesa || EFI_ERROR (IvtAllocationStatus)) && HasVideoHandler (OriginalEntry)) {
-    PrintDebug (L"Preserving existing Int10h handler at %04x:%04x\n", OriginalEntry.Segment, OriginalEntry.Offset);
-    goto Exit;
-  }
-  if (EFI_ERROR (IvtAllocationStatus)) {
-    PrintError (L"Cannot claim IVT page (%r). Leaving video memory unchanged.\n", IvtAllocationStatus);
-    goto Exit;
-  }
-
-  Status = PrepareVbeDisplay ();
-  if (EFI_ERROR (Status)) {
-    PrintError (L"No usable GOP framebuffer (%r). Skipping the video shim.\n", Status);
-    goto Exit;
-  }
-  if (mVerboseMode || mLogToFile) {
-    PrintVideoInfo ();
-  }
-
-  // A reserved page leaves the video ROM untouched on systems with free
-  // low RAM.
-  Status = ReserveHandlerPage (&Target);
+  Status = LocateSelf (ImageHandle, &Device, &Volume, &OwnPath);
   if (!EFI_ERROR (Status)) {
-    ReservedPage = TRUE;
-    Record = (VBE_RECORD *)(UINTN)(Target + VBE_RECORD_OFFSET);
-    PrintDebug (L"Reserved a low memory page for Int10h at %Lx\n", Target);
-  } else {
-    Target = VGA_ROM_ADDRESS;
-    Record = (VBE_RECORD *)((UINT8 *)(UINTN)IVT_ADDRESS + BDA_VBE_RECORD);
-    PrintDebug (L"No low memory page (%r). Trying the fixed video ROM location.\n", Status);
-  }
-  Status = PlanVideo (&mVideoPlan);
-  if (!EFI_ERROR (Status)) {
-    Status = BuildVbeImage (Image, sizeof (Image), Target, mVideoPlan);
-  }
-  if (EFI_ERROR (Status)) {
-    // The surface changed after selection. Release only the unused
-    // handler page. The IVT allocation still has to survive Launch().
-    if (ReservedPage) {
-      gBS->FreePages (Target, 1);
-      ReservedPage = FALSE;
+    ReadConfiguration (Volume, OwnPath, &Settings);
+    PrintBanner ();
+
+    // Windows is started without a handler if there can be none.
+    if (NeedsHandler (PageZeroStatus, Settings.ForceFakeVesa) && PrepareDisplay ()) {
+      if (EFI_ERROR (PlaceHandler (Settings.FramebufferAbove4g, &State)) ||
+          EFI_ERROR (ActivateHandler (&State))) {
+        RollBack (&State);
+      }
     }
-    PrintError (L"Cannot build VBE image (%r), leaving vector unchanged\n", Status);
-    goto Exit;
-  }
-  PrintDebug (L"Video plan: %s\n",
-    (mVideoPlan == VideoLinear) ? L"linear VBE mode" :
-    (mVideoPlan == VideoMode12h) ? L"framebuffer above 4 GiB, no VBE modes, VGA mode 12h armed" :
-    L"framebuffer above 4 GiB, no video modes");
-  if (!ReservedPage && EFI_ERROR (OpenVideoRom (&Rom))) {
-    PrintError (L"No low memory page or writable video ROM available\n");
-    goto Exit;
+
+    Status = LaunchBootManager (Device, OwnPath, &State.LoadedImage);
+    RollBack (&State);
   }
 
-  // A launch that succeeds never returns here, so a failed installation
-  // puts the video ROM area back at once.
-  if (!WriteAndVerify ((VOID *)(UINTN)Target, Image, sizeof (Image))) {
-    PrintError (L"Int10h image readback failed, leaving vector unchanged\n");
-    RestoreVideoRom (&Rom);
-    goto Exit;
+  // A handler that is still active is found through page zero.
+  if (!EFI_ERROR (PageZeroStatus) && !State.Active) {
+    gBS->FreePages (PageZero, 1);
   }
-  if (!ReservedPage && EFI_ERROR (EnsureMemoryLock (Target, (UINT32)VGA_ROM_SIZE, LOCK))) {
-    PrintDebug (L"Unable to lock VGA ROM memory at %Lx\n", Target);
+  if (OwnPath != NULL) {
+    FreePool (OwnPath);
   }
-
-  // Nothing but the record changes from here on, even if the GOP mode does.
-  Status = gBS->CreateEvent (EVT_SIGNAL_EXIT_BOOT_SERVICES, TPL_NOTIFY, RefreshVbeRecord,
-                            Record, &ModeEvent);
-  if (EFI_ERROR (Status)) {
-    PrintError (L"Cannot track the final GOP mode (%r)\n", Status);
-    RestoreVideoRom (&Rom);
-    goto Exit;
-  }
-
-  NewInt10hHandlerEntry.Segment = (UINT16)(Target >> 4);
-  NewInt10hHandlerEntry.Offset  = VBE_ENTRY_OFFSET;
-  *IvtInt10hHandlerEntry = NewInt10hHandlerEntry;
-  if (CompareMem (IvtInt10hHandlerEntry, &NewInt10hHandlerEntry, sizeof (IVT_ENTRY)) != 0) {
-    *IvtInt10hHandlerEntry = OriginalEntry;
-    PrintError (L"Int10h IVT readback failed\n");
-    RestoreVideoRom (&Rom);
-    // Without a handler, the record must not be written at ExitBootServices.
-    gBS->CloseEvent (ModeEvent);
-    ModeEvent = NULL;
-    goto Exit;
-  }
-  InstalledHandler = TRUE;
-  // Firmware can leave anything in the BIOS data area, including 12h.
-  OriginalVideoMode = *VideoMode;
-  *VideoMode = VIDEO_MODE_NONE;
-  if (!ReservedPage) {
-    OriginalRecord = *Record;
-  }
-  BuildVbeRecord (Record, mVideoPlan);
-  PrintDebug (L"Int10h IVT entry modified to point at %04x:%04x\n",
-    IvtInt10hHandlerEntry->Segment, IvtInt10hHandlerEntry->Offset);
-  PrintDebug (L"Pre-boot Int10h sanity check success\n");
-
-  Exit:
-
-  //
-  // Let LoadImage report the actual error. Opening the path separately
-  // gives a misleading "missing" message for permission or media failures.
-  //
-  Status = ChangeExtension (mEfiFilePath, L"original.efi", (VOID **)&LaunchPath);
-  if (EFI_ERROR (Status)) {
-    PrintError (L"Cannot determine the original boot manager path (%r)\n", Status);
-    goto Cleanup;
-  }
-
-  //
-  // Make it possible to enter Windows Boot Manager.
-  //
-  if (!mVerboseMode) {
-    Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
-    if (!EFI_ERROR (Status) && Key.ScanCode == SCAN_F8) {
-      PrintError (L"F8 keypress detected, switching to text mode\n");
-      PrintError (L"Press Enter to continue and then immediately press F8 again\n");
-      WaitForEnterAndStall (FALSE);
-    }
-  } else {
-    // For debug mode we should also detect F8 and then wait a little
-    // to allow user to fill key buffer with F8 in time but this
-    // waiting will be done by the Lauch method.
-  }
-
-  Status = Launch (LaunchPath, mVerboseMode ? &WaitForEnterAndStall : NULL);
-  FreePool (LaunchPath);
-
-  Cleanup:
-  if (ModeEvent != NULL) {
-    gBS->CloseEvent (ModeEvent);
-  }
-  // A returning loader did not take ownership. Do not leave a dangling
-  // vector, or take the handler away if the child installed another one.
-  if (InstalledHandler &&
-      (CompareMem (IvtInt10hHandlerEntry, &NewInt10hHandlerEntry, sizeof (IVT_ENTRY)) == 0)) {
-    *IvtInt10hHandlerEntry = OriginalEntry;
-    *VideoMode = OriginalVideoMode;
-    if (!ReservedPage) {
-      *Record = OriginalRecord;
-    }
-    InstalledHandler = FALSE;
-  }
-  if (!InstalledHandler) {
-    if (ReservedPage) {
-      gBS->FreePages (Target, 1);
-    }
-    RestoreVideoRom (&Rom);
-  }
-  if (!EFI_ERROR (IvtAllocationStatus) && !InstalledHandler) {
-    gBS->FreePages (IvtAddress, 1);
-  }
-  if (mEfiFilePath != NULL) {
-    FreePool (mEfiFilePath);
-  }
-
   if (mLogFileHandle != NULL) {
     mLogFileHandle->Close (mLogFileHandle);
   }
-
-  if (mVolumeRoot != NULL) {
-    mVolumeRoot->Close (mVolumeRoot);
+  if (Volume != NULL) {
+    Volume->Close (Volume);
   }
-
   return Status;
 }
