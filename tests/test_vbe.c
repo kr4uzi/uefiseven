@@ -14,37 +14,52 @@
 #include <Protocol/PciIo.h>
 #include "Filesystem.h"
 
-extern VIDEO_PLAN mVideoPlan;
+extern UINT8 mVideoFlags;
 EFI_SYSTEM_TABLE *gST;
 EFI_BOOT_SERVICES *gBS;
 EFI_GUID gEfiGraphicsOutputProtocolGuid, gEfiPciIoProtocolGuid;
 EFI_GUID gEfiEdidActiveProtocolGuid;
 EFI_GUID gEfiConsoleControlProtocolGuid;
 
-VOID *EFIAPI AllocatePool(UINTN n) { return malloc(n); }
-VOID EFIAPI FreePool(VOID *p) { free(p); }
+static int pools; // not yet freed
+VOID *EFIAPI AllocatePool(UINTN n) { pools++; return malloc(n); }
+VOID EFIAPI FreePool(VOID *p) { pools--; free(p); }
 VOID *EFIAPI CopyMem(VOID *d, CONST VOID *s, UINTN n) { return memcpy(d, s, n); }
 INTN EFIAPI CompareMem(CONST VOID *a, CONST VOID *b, UINTN n) { return memcmp(a, b, n); }
 VOID *EFIAPI ZeroMem(VOID *d, UINTN n) { return memset(d, 0, n); }
-INTN EFIAPI AsciiStrCmp(CONST CHAR8 *a, CONST CHAR8 *b) { return strcmp(a, b); }
-// The only message is the prompt for a high framebuffer. Without a console
-// it is formatted and dropped.
-static const CHAR16 *prompt;
+// The only messages are the prompts about the display. Each starts on a
+// cleared screen and is kept without the carriage returns, which have to be
+// there.
+static char prompt[2048];
 static unsigned prompts;
-UINTN EFIAPI UnicodeVSPrint(CHAR16 *b, UINTN n, CONST CHAR16 *s, VA_LIST args) {
-  assert(!memcmp(s, L"%s", sizeof(L"%s")));
-  prompt = VA_ARG(args, CONST CHAR16 *);
+static BOOLEAN cleared;
+static EFI_STATUS EFIAPI clear_screen(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out) { cleared = TRUE; return EFI_SUCCESS; }
+static EFI_STATUS EFIAPI output(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, CHAR16 *text) {
+  unsigned n = 0;
+  assert(cleared);
+  cleared = FALSE;
   prompts++;
-  *b = 0;
-  return 0;
+  for (; *text; text++) {
+    if (*text == '\r') assert(*++text == '\n');
+    else assert(*text != '\n');
+    prompt[n++] = (char)*text;
+  }
+  prompt[n] = 0;
+  return EFI_SUCCESS;
 }
+static EFI_STATUS EFIAPI set_attribute(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out, UINTN color) { return EFI_SUCCESS; }
+static EFI_STATUS EFIAPI locate_protocol(EFI_GUID *guid, VOID *registration, VOID **out) { return EFI_NOT_FOUND; }
 // No other output or firmware services are expected while formatting the tables.
 UINTN EFIAPI AsciiStrLen(CONST CHAR8 *p) { abort(); }
 UINTN EFIAPI StrLen(CONST CHAR16 *p) { abort(); }
-UINTN EFIAPI AsciiPrint(CONST CHAR8 *s, ...) { abort(); }
+CHAR16 EFIAPI CharToUpper(CHAR16 c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
 UINTN EFIAPI Print(CONST CHAR16 *s, ...) { abort(); }
-UINTN EFIAPI AsciiSPrint(CHAR8 *b, UINTN n, CONST CHAR8 *s, ...) { abort(); }
+UINTN EFIAPI AsciiPrint(CONST CHAR8 *s, ...) { abort(); }
 EFI_STATUS WriteLogEntry(EFI_FILE_HANDLE h, CHAR8 *message) { abort(); }
+
+// The mode to go back to. Only test_restored_modes looks at it.
+static GOP_BACKUP backup;
+#define PrepareVbeDisplay() PrepareVbeDisplay(&backup)
 
 // Each handle has an independent GOP and one or more mock physical modes.
 typedef struct {
@@ -60,30 +75,39 @@ typedef struct {
 static EFI_PCI_IO_PROTOCOL pci[2];
 static PCI_TYPE00 devices[2];
 static UINTN pci_count;
-static unsigned pci_lookups;
-static EFI_STATUS pci_status;
+static unsigned unreadable; // The devices that cannot be read, one bit each.
 
 static EFI_STATUS EFIAPI read_pci(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL_WIDTH width,
                                   UINT32 offset, UINTN count, VOID *buffer) {
   assert(offset == 0 && width == EfiPciIoWidthUint32 && count * 4 == sizeof(PCI_TYPE00));
-  if (!EFI_ERROR(pci_status)) memcpy(buffer, &devices[io - pci], sizeof(PCI_TYPE00));
-  return pci_status;
+  if (unreadable >> (io - pci) & 1) return EFI_DEVICE_ERROR;
+  memcpy(buffer, &devices[io - pci], sizeof(PCI_TYPE00));
+  return EFI_SUCCESS;
 }
 
-static UINT64 vga_attributes;
-static EFI_STATUS attributes_status, bar_status;
+static UINT64 vga_attributes, vga_supported;
+static EFI_STATUS attributes_status, supported_status, bar_status;
 static EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR bar;
+static unsigned cards = 1; // The devices that have this BAR, one bit each.
+static BOOLEAN has_bar(EFI_PCI_IO_PROTOCOL *io) { return (cards >> (io - pci)) & 1; }
 
+// The plan is made from what the card can do. It changes nothing, so that
+// the user can still decide against it. test_handoff.c enables the rest.
 static EFI_STATUS EFIAPI attributes(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL_ATTRIBUTE_OPERATION op,
                                     UINT64 mask, UINT64 *result) {
-  assert(op == EfiPciIoAttributeOperationGet && !mask && result);
+  assert(has_bar(io) && !mask && result);
+  if (op == EfiPciIoAttributeOperationSupported) {
+    *result = vga_supported;
+    return supported_status;
+  }
+  assert(op == EfiPciIoAttributeOperationGet);
   *result = vga_attributes;
   return attributes_status;
 }
 
 static EFI_STATUS EFIAPI get_bar(EFI_PCI_IO_PROTOCOL *io, UINT8 index, UINT64 *supports, VOID **resources) {
   assert(index < 6 && resources);
-  if (index != 2) return EFI_UNSUPPORTED;
+  if (!has_bar(io) || index != 2) return EFI_UNSUPPORTED;
   if (EFI_ERROR(bar_status)) return bar_status;
   if (supports) *supports = 0;
   UINT8 *data = AllocatePool(sizeof(bar) + 2);
@@ -116,7 +140,6 @@ static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOI
                                 UINTN *n, EFI_HANDLE **handles) {
   assert(type == ByProtocol);
   if (guid == &gEfiPciIoProtocolGuid) {
-    pci_lookups++;
     if (!pci_count) return EFI_NOT_FOUND;
     *n = pci_count;
     *handles = AllocatePool(*n * sizeof(EFI_HANDLE));
@@ -180,7 +203,7 @@ static void test_layout(UINT32 width, UINT32 height, UINT32 pitch,
   assert(mDisplayInfo.HorizontalResolution == width && mDisplayInfo.VerticalResolution == height);
   _Alignas(16) UINT8 image[IMAGE_SIZE + 16];
   memset(image, 0x90, sizeof(image));
-  assert(BuildVbeImage(image, sizeof(image), 0x9d000, VideoLinear) == EFI_SUCCESS);
+  assert(BuildVbeImage(image, sizeof(image), 0x9d000) == EFI_SUCCESS);
   VBE_INFO_BASE *info = (VBE_INFO_BASE *)image;
   UINT32 addresses[] = {info->OemNameAddress, info->ModeListAddress, info->VendorNameAddress,
                         info->ProductNameAddress, info->ProductRevAddress};
@@ -206,26 +229,17 @@ static void test_layout(UINT32 width, UINT32 height, UINT32 pitch,
   assert(!memcmp(image + 0x200, (UINT8[16]){0}, 16) && !memcmp(image + 0x210, "\x00\x02\x00\x9d", 4));
   assert(!memcmp(image + 0x214, INT10H_HANDLER + 0x214, IMAGE_SIZE - 0x214));
   for (UINTN i = IMAGE_SIZE; i < sizeof(image); i++) assert(image[i] == 0x90);
-  UINT8 other[IMAGE_SIZE];
-  assert(BuildVbeImage(other, IMAGE_SIZE, 0x9d000, VideoNone) == EFI_SUCCESS);
-  assert(!memcmp(image, other, IMAGE_SIZE));
 
   VBE_RECORD record;
-  BuildVbeRecord(&record, VideoLinear);
+  BuildVbeRecord(&record, VBE_RECORD_MODE);
   assert(record.Width == width && record.Height == height && record.BytesPerScanLine == pitch * 4);
   assert(record.LfbAddress == 0x80000000 && record.VideoMem64K == (pitch * height * 4 - 1) / 65536 + 1);
   assert(record.Flags == (blue ? 1 : 3) && red + blue == 16);
 
-  assert(BuildVbeImage(image, IMAGE_SIZE - 1, 0xc0000, VideoLinear) == EFI_INVALID_PARAMETER);
-  assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0001, VideoLinear) == EFI_INVALID_PARAMETER);
-  assert(BuildVbeImage(image, IMAGE_SIZE, 0xffff0, VideoLinear) == EFI_INVALID_PARAMETER);
-  assert(BuildVbeImage(image, IMAGE_SIZE, 0, VideoLinear) == EFI_INVALID_PARAMETER);
-
-  // A firmware mode change between preparation and handoff invalidates the snapshot.
-  d.mode.FrameBufferBase = 0x100000000ULL;
-  memset(image, 0x90, sizeof(image));
-  assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0000, VideoLinear) == EFI_UNSUPPORTED);
-  assert(image[0] == 0x90);
+  assert(BuildVbeImage(image, IMAGE_SIZE - 1, 0xc0000) == EFI_INVALID_PARAMETER);
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0xc0001) == EFI_INVALID_PARAMETER);
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0xffff0) == EFI_INVALID_PARAMETER);
+  assert(BuildVbeImage(image, IMAGE_SIZE, 0) == EFI_INVALID_PARAMETER);
 }
 
 // The 16 bytes as Int10hHandler.asm reads them. The first literal is also
@@ -238,24 +252,26 @@ static void test_record_bytes(void) {
   mDisplayInfo.FrameBufferBase = 0x778899aa;
   mDisplayInfo.FrameBufferSize = 0xbbccULL * 65536;
   mDisplayInfo.PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
-  BuildVbeRecord(&record, VideoLinear);
+  BuildVbeRecord(&record, VBE_RECORD_MODE);
   assert(!memcmp(&record, "\x22\x11\x44\x33\x64\x55\xaa\x99\x88\x77\xcc\xbb\x03\x00\x00\x2b", 16));
+  BuildVbeRecord(&record, VBE_RECORD_MODE | VBE_RECORD_VGA);
+  assert(!memcmp(&record, "\x22\x11\x44\x33\x64\x55\xaa\x99\x88\x77\xcc\xbb\x07\x00\x00\x27", 16));
   mDisplayInfo.PixelFormat = PixelRedGreenBlueReserved8BitPerColor;
   mDisplayInfo.FrameBufferSize = MAX_UINT32;  // more than the field can say
-  BuildVbeRecord(&record, VideoLinear);
+  BuildVbeRecord(&record, VBE_RECORD_MODE);
   assert(!memcmp(&record, "\x22\x11\x44\x33\x64\x55\xaa\x99\x88\x77\xff\xff\x01\x00\x00\xb6", 16));
   mDisplayInfo.FrameBufferSize = 0x10000;
-  BuildVbeRecord(&record, VideoLinear);
+  BuildVbeRecord(&record, VBE_RECORD_MODE);
   assert(record.VideoMem64K == 1);
   mDisplayInfo.FrameBufferSize++;
-  BuildVbeRecord(&record, VideoLinear);
+  BuildVbeRecord(&record, VBE_RECORD_MODE);
   assert(record.VideoMem64K == 2);
   // Nothing of the display is left without the linear mode.
   memset(&record, 0xa5, sizeof(record));
-  BuildVbeRecord(&record, VideoMode12h);
+  BuildVbeRecord(&record, VBE_RECORD_VGA);
   assert(!memcmp(&record, "\0\0\0\0\0\0\0\0\0\0\0\0\x04\0\0\x56", 16));
   memset(&record, 0xa5, sizeof(record));
-  BuildVbeRecord(&record, VideoNone);
+  BuildVbeRecord(&record, 0);
   assert(!memcmp(&record, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x5a", 16));
 }
 
@@ -263,9 +279,25 @@ static void test_record_bytes(void) {
 static const char *keys;
 static unsigned shutdowns;
 static jmp_buf powered_off;
+// The firmware's watchdog in seconds. It resets the computer, also during a
+// prompt, unless it is off while UefiSeven waits. Every wait arms it again.
+static UINTN watchdog = 300;
+static unsigned waits, rearmed;
 
 static EFI_STATUS EFIAPI reset_keys(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *in, BOOLEAN extended) { return EFI_SUCCESS; }
-static EFI_STATUS EFIAPI wait_key(UINTN n, EFI_EVENT *events, UINTN *index) { return EFI_SUCCESS; }
+static EFI_STATUS EFIAPI set_watchdog(UINTN seconds, UINT64 code, UINTN size, CHAR16 *data) {
+  // The firmware reserves the codes up to 0xffff.
+  assert(!seconds || (seconds == 300 && code > 0xffff));
+  assert(!size && !data);
+  rearmed += seconds != 0;
+  watchdog = seconds;
+  return EFI_SUCCESS;
+}
+// The first wait fails, which must not leave the watchdog off.
+static EFI_STATUS EFIAPI wait_key(UINTN n, EFI_EVENT *events, UINTN *index) {
+  assert(!watchdog && rearmed == waits);
+  return waits++ ? EFI_SUCCESS : EFI_UNSUPPORTED;
+}
 static EFI_STATUS EFIAPI read_key(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *in, EFI_INPUT_KEY *key) {
   assert(keys && *keys);
   *key = (EFI_INPUT_KEY){ .UnicodeChar = *keys++ };
@@ -277,13 +309,15 @@ static VOID EFIAPI reset_system(EFI_RESET_TYPE type, EFI_STATUS status, UINTN si
   longjmp(powered_off, 1);
 }
 
-// framebuffer_above_4g in UefiSeven.ini.
-static FRAMEBUFFER_ABOVE_4G setting = FramebufferPrompt;
+// Of UefiSeven.ini only the two settings about the display count here.
+static SETTINGS settings;
+static void skip_prompts(BOOLEAN on) { settings.ContinueAbove4g = settings.ContinueWithoutVga = on; }
 
-static VIDEO_PLAN plan(const char *script) {
-  VIDEO_PLAN result;
+static UINT8 plan(const char *script) {
+  UINT8 result = 0xa5;
   keys = script;
-  assert(PlanVideo(setting, &result) == EFI_SUCCESS && !*keys);
+  assert(PlanVideo(&settings, &result) == EFI_SUCCESS && !*keys);
+  assert(watchdog == 300 && rearmed == waits);
   return result;
 }
 
@@ -296,10 +330,10 @@ static BOOLEAN intact(void) {
   return sum == 0x5a && !state.Reserved[0] && !state.Reserved[1];
 }
 
-static void install(UINT8 *image, EFI_PHYSICAL_ADDRESS target, VIDEO_PLAN decided) {
-  mVideoPlan = decided;
-  assert(BuildVbeImage(image, IMAGE_SIZE, target, decided) == EFI_SUCCESS);
-  BuildVbeRecord(&state, decided);
+static void install(UINT8 *image, EFI_PHYSICAL_ADDRESS target, UINT8 flags) {
+  mVideoFlags = flags;
+  assert(BuildVbeImage(image, IMAGE_SIZE, target) == EFI_SUCCESS);
+  BuildVbeRecord(&state, flags);
   assert(intact());
 }
 
@@ -309,49 +343,41 @@ static void handoff(void) {
   assert(intact());
 }
 
-static BOOLEAN is_armed(void) { return (state.Flags & 4) != 0; }
+static BOOLEAN has_vga(void) { return (state.Flags & 4) != 0; }
 
-// Whether the installation that asks nobody arms mode 12h.
-static UINT8 armed(UINT8 *image) {
-  install(image, 0x9d000, plan(""));
-  return is_armed();
-}
-
-static BOOLEAN contains(const CHAR16 *text, const char *words) {
-  for (; *text; text++) {
-    size_t i = 0;
-    while (words[i] && text[i] == (CHAR16)words[i]) i++;
-    if (!words[i]) return TRUE;
-  }
-  return FALSE;
-}
+static BOOLEAN contains(const char *text, const char *words) { return strstr(text, words) != NULL; }
 
 // A record without the linear mode, which also names no framebuffer.
 static BOOLEAN no_modes(void) {
   return !(state.Flags & ~4) && !memcmp(&state, (UINT8[12]){0}, 12);
 }
 
-static void test_policy(void) {
-  for (int vga = 0; vga < 2; vga++) {
-    for (int choice = FramebufferPrompt; choice <= FramebufferContinue; choice++) {
-      assert(DecideVideo(TRUE, vga, choice) == VideoLinear);
-      assert(DecideVideo(FALSE, TRUE, choice) == VideoMode12h);
-    }
-  }
-  assert(DecideVideo(FALSE, FALSE, FramebufferPrompt) == VideoAsk);
-  assert(DecideVideo(FALSE, FALSE, FramebufferContinue) == VideoNone);
-  assert(ParseFramebufferAbove4g("continue") == FramebufferContinue);
-  const char *other[] = { NULL, "", "prompt", "Continue", "continue1", "relocate", "1" };
-  for (unsigned i = 0; i < sizeof(other) / sizeof(*other); i++) {
-    assert(ParseFramebufferAbove4g(other[i]) == FramebufferPrompt);
-  }
+// Mode 12h needs one unambiguous PCI VGA device to which the legacy ranges
+// are or can be routed, wherever its framebuffer is. No adapter is known by
+// its ID.
+static BOOLEAN high;
+static BOOLEAN reachable(void) {
+  UINT8 image[IMAGE_SIZE];
+  install(image, 0x9d000, plan(""));
+  // The linear mode depends on nothing but the address.
+  if (high) assert(no_modes());
+  else assert((state.Flags & 3) == 3 && state.LfbAddress == 0x80100000);
+  return has_vga();
 }
 
-// Mode 12h needs a high framebuffer and one unambiguous
-// PCI VGA device with routed legacy ranges. No adapter is known by its ID.
+// The user is asked if nobody's registers answer, and only then.
+static BOOLEAN asks_about_vga(void) {
+  UINT8 unused;
+  prompts = 0;
+  keys = "c";
+  skip_prompts(FALSE);
+  assert(PlanVideo(&settings, &unused) == EFI_SUCCESS);
+  skip_prompts(TRUE);
+  return prompts && contains(prompt, "without VGA registers");
+}
+
 static void test_vga_decoding(void) {
   OUTPUT d;
-  UINT8 image[IMAGE_SIZE];
   setup(&d, 1366, 768, 1408);
   d.mode.FrameBufferBase += 0x100000; // GOP starts inside BAR 2.
   gST->ConsoleOutHandle = &d;
@@ -369,88 +395,157 @@ static void test_vga_decoding(void) {
     .AddrSpaceGranularity = 64, .AddrRangeMin = 0x80000000, .AddrLen = 0x100000 + d.mode.FrameBufferSize
   };
   vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY | EFI_PCI_IO_ATTRIBUTE_VGA_IO;
-  // A usable linear mode leaves mode 12h and the PCI bus alone, whatever is installed.
-  pci_lookups = 0;
-  assert(plan("") == VideoLinear && !armed(image) && !pci_lookups);
-  assert(state.LfbAddress == 0x80100000 && state.Flags == 3);
-  // The same card with its framebuffer above 4 GiB. A card that fails a
-  // check below gets no modes and no prompt.
-  setting = FramebufferContinue;
-  bar.AddrRangeMin += 0x100000000ULL;
-  d.mode.FrameBufferBase += 0x100000000ULL;
-  assert(plan("") == VideoMode12h && pci_lookups == 1);
-  assert(armed(image) == 1 && no_modes());
+  vga_supported = 0;
+  skip_prompts(TRUE); // Nobody is asked here.
+  if (high) {
+    bar.AddrRangeMin += 0x100000000ULL;
+    d.mode.FrameBufferBase += 0x100000000ULL;
+  }
+  assert(reachable() && !asks_about_vga());
   devices[0].Hdr.VendorId = devices[0].Hdr.DeviceId = 0xabcd; // No ID is special.
-  assert(armed(image) == 1);
+  assert(reachable());
   vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY;
-  assert(!armed(image) && no_modes());
+  assert(!reachable());
   vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_IO_16;
-  assert(!armed(image));
+  assert(!reachable());
   vga_attributes |= EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY;
-  assert(armed(image) == 1);
-  handoff();
-  assert(is_armed()); // Padded GOP surfaces are fine.
-  // A loader can switch to a 24-bit pixel mask. Keep the verified VGA
-  // route for a later stop.
-  d.info[0].PixelFormat = PixelBitMask;
-  handoff();
-  assert(is_armed() && no_modes());
-  d.info[0].PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
-  assert(armed(image) == 1);
-  d.info[0].PixelFormat = PixelBltOnly;
-  handoff();
-  assert(!is_armed());
-  d.info[0].PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
-  assert(armed(image) == 1);
-  d.mode.FrameBufferSize++;
-  handoff();
-  assert(!is_armed()); // Loader's surface now exceeds the selected BAR.
-  d.mode.FrameBufferSize--;
+  assert(reachable());
+  // What the firmware has not enabled must be supported. One width will do.
+  vga_attributes = 0;
+  assert(!reachable() && asks_about_vga());
+  vga_supported = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY;
+  assert(!reachable());
+  vga_supported |= EFI_PCI_IO_ATTRIBUTE_VGA_IO_16;
+  assert(reachable());
+  vga_supported ^= EFI_PCI_IO_ATTRIBUTE_VGA_IO_16 | EFI_PCI_IO_ATTRIBUTE_VGA_IO;
+  assert(reachable());
+  vga_supported ^= EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY;
+  assert(!reachable());
+  vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY;
+  assert(reachable());
   attributes_status = EFI_DEVICE_ERROR;
-  assert(!armed(image));
+  assert(!reachable());
   attributes_status = EFI_SUCCESS;
+  supported_status = EFI_DEVICE_ERROR;
+  assert(!reachable());
+  supported_status = EFI_SUCCESS;
   bar_status = EFI_OUT_OF_RESOURCES;
-  assert(!armed(image));
+  assert(!reachable());
   bar_status = EFI_SUCCESS;
   bar.ResType = ACPI_ADDRESS_SPACE_TYPE_IO;
-  assert(!armed(image));
+  assert(!reachable());
   bar.ResType = ACPI_ADDRESS_SPACE_TYPE_MEM;
   bar.AddrLen--; // Last byte of the padded framebuffer lies outside the BAR.
-  assert(!armed(image));
+  assert(!reachable());
   bar.AddrLen++;
   devices[0].Hdr.Command = 1;
-  assert(!armed(image));
+  assert(!reachable());
   devices[0].Hdr.Command = 2; // No I/O decoding.
-  assert(!armed(image));
+  assert(!reachable());
+  vga_supported |= EFI_PCI_IO_ATTRIBUTE_IO; // But it can be enabled.
+  assert(reachable());
   devices[0].Hdr.Command = 3;
   devices[0].Hdr.ClassCode[1] = 0x80; // Display controller without VGA ports.
-  assert(!armed(image));
+  assert(!reachable() && asks_about_vga());
+  // Windows also shows a picture with the registers of another card.
+  devices[1] = devices[0];
+  devices[1].Hdr.ClassCode[1] = 0;
+  pci_count = 2;
+  assert(!reachable() && !asks_about_vga());
+  devices[1].Hdr.Command = 2; // Unless these do not answer either.
+  assert(!reachable() && asks_about_vga());
+  pci_count = 1;
   devices[0].Hdr.ClassCode[1] = 0;
-  pci_status = EFI_DEVICE_ERROR;
-  assert(!armed(image));
-  pci_status = EFI_SUCCESS;
+  unreadable = 1;
+  assert(!reachable() && asks_about_vga());
   devices[1] = devices[0];
   pci_count = 2;
-  assert(!armed(image)); // Ambiguous legacy port routing.
+  unreadable = 2; // What was found before does not count, whosever it is.
+  assert(!reachable() && asks_about_vga());
+  cards = 2;
+  assert(!reachable() && asks_about_vga());
+  cards = 1;
+  unreadable = 0;
+  assert(!reachable() && !asks_about_vga()); // Ambiguous legacy port routing.
   devices[1].Hdr.ClassCode[2] = 0;
   devices[1].Hdr.ClassCode[1] = 1;
-  assert(!armed(image)); // PCI legacy VGA decoder.
+  assert(!reachable() && !asks_about_vga()); // PCI legacy VGA decoder.
   devices[1].Hdr.Command = 2;
-  assert(armed(image) == 1); // A second device that decodes no ports.
+  assert(reachable()); // A second device that decodes no ports.
+  devices[1] = devices[0];
+  devices[1].Hdr.Command = 2;
+  cards = 3;
+  assert(!reachable() && !asks_about_vga()); // Two devices that claim the framebuffer.
+  cards = 0;
+  assert(!reachable() && !asks_about_vga()); // Neither does, but one decodes ports.
+  // Only the other device decodes ports so far, in either order.
+  cards = 2;
+  assert(!reachable() && !asks_about_vga());
+  devices[0].Hdr.Command = 2;
+  assert(reachable());
+  cards = 1;
+  devices[1].Hdr.Command = 3;
+  assert(!reachable() && !asks_about_vga());
+  devices[0].Hdr.Command = 3;
+  pci_count = 0;
+  assert(!reachable() && asks_about_vga());
   pci_count = 1;
-  assert(armed(image) == 1);
-  d.mode.FrameBufferBase += 0x10000000;
+  assert(reachable());
+
+  // Whatever the loader selects at the end, the registers are still those of
+  // the same card. The linear mode follows the display.
   handoff();
-  assert(!is_armed() && !armed(image));
-  setting = FramebufferPrompt;
+  assert(has_vga() && (high ? no_modes() : (state.Flags & 3) == 3));
+  d.info[0].PixelFormat = PixelBitMask;
+  handoff();
+  assert(has_vga() && no_modes());
+  d.info[0].PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
+  assert(reachable());
+  d.mode.FrameBufferBase += 0x100000000ULL;
+  handoff();
+  assert(has_vga() && no_modes());
+  // Registers that could not be reached do not appear either.
+  mVideoFlags = 0;
+  handoff();
+  assert(!has_vga());
+  skip_prompts(FALSE);
+  prompts = 0;
   pci_count = 0;
 }
 
-static void test_high_framebuffer(void) {
+// Without an answer in the ini file the user is asked, whatever the card is.
+// Shutting down installs nothing. Returns the plan after continuing.
+static UINT8 ask(void) {
+  UINT8 unused;
+  skip_prompts(FALSE);
+  prompts = shutdowns = waits = rearmed = 0;
+  if (!setjmp(powered_off)) {
+    keys = "xS";
+    PlanVideo(&settings, &unused);
+    abort();
+  }
+  assert(prompts == 1 && shutdowns == 1 && !*keys);
+  assert(contains(prompt, "  S  Shut down\n  C  Continue\n"));
+  UINT8 decided = plan("\rvc");
+  assert(prompts == 2 && shutdowns == 1 && waits == 5);
+  return decided;
+}
+
+// The text holds wherever the framebuffer is. Only the stop screen is certain.
+static void check_no_vga_prompt(void) {
+  assert(!strncmp(prompt, "Graphics card without VGA registers\n\n", 37));
+  assert(contains(prompt, "will probably show no picture until a driver\nmade for this card"));
+  assert(contains(prompt, "There will be no stop screen (blue screen)\neven then.\n\nUefiSeven cannot change that"));
+  assert(contains(prompt, "turning off \"Above 4G Decoding\" in the\nfirmware setup does not help"));
+  assert(!contains(prompt, "reliable fix") && !contains(prompt, "640x480"));
+  assert(contains(prompt, "\n  C  Continue\n\nTo skip this prompt, set no_vga_registers=continue in UefiSeven.ini.\n"));
+}
+
+static void test_display_prompts(void) {
   OUTPUT d;
   UINT8 image[IMAGE_SIZE];
   UINT8 *block = image + IMAGE_SIZE - EDID_BLOCK_SIZE;
-  VIDEO_PLAN unused;
+  UINT8 unused;
   setup(&d, 1280, 800, 1280);
   gST->ConsoleOutHandle = &d;
   pci_count = 1;
@@ -466,6 +561,7 @@ static void test_high_framebuffer(void) {
     .AddrSpaceGranularity = 64, .AddrRangeMin = 0x102000000ULL, .AddrLen = 0x1000000
   };
   vga_attributes = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY | EFI_PCI_IO_ATTRIBUTE_VGA_IO;
+  vga_supported = 0;
   d.mode.FrameBufferBase = d.base[0] = bar.AddrRangeMin;
   d.mode.MaxMode = 2;
   d.info[1] = d.info[0];
@@ -474,67 +570,80 @@ static void test_high_framebuffer(void) {
   d.edid = (EFI_EDID_ACTIVE_PROTOCOL){ sizeof(edid), edid };
   assert(PrepareVbeDisplay() == EFI_SUCCESS && d.mode.Mode == 0);
   assert(!CanDescribeVbeMode() && GopFrameFits(MAX_UINT64));
-  assert(setting == FramebufferPrompt && !prompts);
+  assert(!prompts);
 
-  // A VGA compatible card gets mode 12h without a question. Never advertise 0x02000000.
-  assert(armed(image) == 1 && no_modes() && !prompts);
-  // A planned linear mode is not built from a surface that is high by now.
-  assert(BuildVbeImage(image, IMAGE_SIZE, 0x9d000, VideoLinear) == EFI_UNSUPPORTED);
-  assert(armed(image) == 1);
-  assert(set_mode(&d.gop, 1) == EFI_SUCCESS);
-  handoff();
-  assert(is_armed() && no_modes());
-  d.mode.FrameBufferBase += 0x100000000ULL; // Same low bits, different adapter address.
-  handoff();
-  assert(!is_armed());
+  // A VGA compatible card. Mode 12h may show a picture.
+  assert(ask() == VBE_RECORD_VGA);
+  assert(contains(prompt, "memory address above\n4 GiB") && contains(prompt, "not the amount of RAM or video memory"));
+  assert(contains(prompt, "\"Above 4G Decoding\"") && contains(prompt, "\"Above 4G MMIO\""));
+  assert(contains(prompt, "off is the reliable fix") && contains(prompt, "640x480"));
+  assert(contains(prompt, "framebuffer_above_4g=continue") && !contains(prompt, "VGA registers"));
+  // The ini setting answers in advance. Never advertise 0x02000000.
+  skip_prompts(TRUE);
+  install(image, 0x9d000, plan(""));
+  assert(has_vga() && no_modes() && prompts == 2);
   d.mode.FrameBufferBase = 0x02000000; // The plan stands. Nothing is advertised at handoff.
   handoff();
-  assert(no_modes());
-  // A 64-bit BAR can still be assigned below 4 GiB. Prefer linear VBE alone.
+  assert(has_vga() && no_modes());
+  // A 64-bit BAR can still be assigned below 4 GiB. Then there is a linear
+  // mode and nobody is asked.
   bar.AddrRangeMin = 0x02000000;
-  assert(!armed(image) && !prompts);
+  skip_prompts(FALSE);
+  install(image, 0x9d000, plan(""));
+  assert(has_vga() && (state.Flags & 3) == 3 && prompts == 2);
   assert(state.LfbAddress == 0x02000000);
   bar.AddrRangeMin = d.mode.FrameBufferBase = d.base[0];
 
-  // No VGA compatible card. Shutting down installs nothing.
+  // No VGA compatible card. Continuing offers nothing. Neither that nor the
+  // firmware setting is said to bring a picture.
   devices[0].Hdr.ClassCode[1] = 0x80;
-  if (!setjmp(powered_off)) {
-    keys = "xS";
-    PlanVideo(setting, &unused);
-    abort();
-  }
-  assert(prompts == 1 && shutdowns == 1 && !*keys);
-  assert(contains(prompt, "memory address above\n4 GiB") && contains(prompt, "not the amount of RAM or video memory"));
-  assert(contains(prompt, "\"Above 4G Decoding\"") && contains(prompt, "\"Above 4G MMIO\""));
-  assert(contains(prompt, "  S  Shut down") && contains(prompt, "  C  Continue"));
-  assert(contains(prompt, "framebuffer_above_4g=continue"));
-  // Continuing offers no modes and keeps mode 12h off.
-  assert(plan("\rvc") == VideoNone && prompts == 2 && shutdowns == 1);
-  install(image, 0x9d000, VideoNone);
-  assert(!is_armed() && no_modes() && !memcmp(block, edid, 126));
+  assert(ask() == 0);
+  check_no_vga_prompt();
+  // The same card with its framebuffer below 4 GiB. Continuing offers the
+  // linear mode.
+  bar.AddrRangeMin = d.mode.FrameBufferBase = 0x02000000;
+  assert(ask() == VBE_RECORD_MODE);
+  check_no_vga_prompt();
+  bar.AddrRangeMin = d.mode.FrameBufferBase = d.base[0];
+  install(image, 0x9d000, 0);
+  assert(!has_vga() && no_modes() && !memcmp(block, edid, 126));
   assert(((VBE_INFO_BASE *)image)->ModeListAddress >> 16 == 0x9d00);
   assert(!memcmp(image + 0x214, INT10H_HANDLER + 0x214, IMAGE_SIZE - 0x214 - EDID_BLOCK_SIZE));
-  // The record arms mode 12h for a VGA compatible card, wherever the
-  // handler is.
+  // The handler can be in the video ROM area. Only there is the record at
+  // 0040:00F0.
   devices[0].Hdr.ClassCode[1] = 0;
-  install(image, 0xc0000, plan(""));
-  assert(is_armed() && ((VBE_INFO_BASE *)image)->ModeListAddress >> 16 == 0xc000);
-  // Only there is the record at 0040:00F0.
+  install(image, 0xc0000, plan("C"));
+  assert(has_vga() && ((VBE_INFO_BASE *)image)->ModeListAddress >> 16 == 0xc000);
   assert(!memcmp(image + 0x210, "\xf0\x00\x40\x00", 4) && !memcmp(image + 0x200, (UINT8[16]){0}, 16));
-  install(image, 0xc0000, VideoNone);
-  assert(!is_armed() && no_modes());
   bar.AddrLen = MAX_UINT64; // The range would wrap.
-  assert(plan("c") == VideoNone && prompts == 3);
-  // The ini setting answers in advance.
-  setting = ParseFramebufferAbove4g("continue");
-  assert(!armed(image) && no_modes() && prompts == 3);
-  handoff();
-  assert(!is_armed() && no_modes());
-  setting = ParseFramebufferAbove4g("relocate");
-  assert(plan("c") == VideoNone && prompts == 4 && shutdowns == 1);
+  assert(plan("c") == 0 && prompts == 4);
+  skip_prompts(TRUE);
+  assert(plan("") == 0 && prompts == 4);
+  bar.AddrLen = 0x1000000;
+
+  // Each situation has one prompt and one setting that skips it. Without VGA
+  // registers it does not matter where the framebuffer is.
+  enum { MISSING, SHARED, OWN };
+  devices[1] = devices[0];
+  for (unsigned i = 0; i < 24; i++) {
+    unsigned vga = i >> 3;
+    BOOLEAN linear = i >> 1 & 1;
+    pci_count = vga == SHARED ? 2 : 1;
+    devices[0].Hdr.ClassCode[1] = vga == MISSING ? 0x80 : 0;
+    bar.AddrRangeMin = d.mode.FrameBufferBase = linear ? 0x02000000 : d.base[0];
+    settings.ContinueAbove4g = i >> 2 & 1;
+    settings.ContinueWithoutVga = i & 1;
+    BOOLEAN asks = vga ? !linear && !settings.ContinueAbove4g : !settings.ContinueWithoutVga;
+    prompts = 0;
+    assert(plan(asks ? "c" : "") == (linear ? VBE_RECORD_MODE : 0) + (vga == OWN ? VBE_RECORD_VGA : 0));
+    assert(prompts == asks);
+    if (asks) assert(contains(prompt, vga ? "framebuffer_above_4g=continue in" : "no_vga_registers=continue in"));
+  }
   // A surface that wraps the address space is not a high framebuffer.
+  prompts = 0;
+  skip_prompts(FALSE);
   d.mode.FrameBufferBase = MAX_UINT64 - 1;
-  assert(PlanVideo(setting, &unused) == EFI_UNSUPPORTED && prompts == 4);
+  assert(PlanVideo(&settings, &unused) == EFI_UNSUPPORTED && !prompts);
   d.edid.Edid = NULL;
   pci_count = 0;
 }
@@ -578,7 +687,7 @@ static void test_console_splitter(void) {
   outputs[1] = &physical;
   count = 2;
   assert(PrepareVbeDisplay() == EFI_SUCCESS && mDisplayInfo.GOP == &physical.gop);
-  install(image, 0x9d000, VideoLinear);
+  install(image, 0x9d000, VBE_RECORD_MODE);
   assert(state.Width == 1280 && state.Height == 800 && state.BytesPerScanLine == 5120);
   assert(state.Flags == 3);
 
@@ -622,7 +731,7 @@ static void test_native_edid(void) {
   edid[126] = 1;
   checksum();
   assert(PrepareVbeDisplay() == EFI_SUCCESS && d.changes == 1);
-  install(image, 0xc0000, VideoLinear);
+  install(image, 0xc0000, VBE_RECORD_MODE);
   assert(state.Width == 1920 && state.Height == 1080 && state.BytesPerScanLine == 8192);
   assert(state.LfbAddress == 0x90000000 && !memcmp(block, edid, 126));
   memcpy(installed, image, IMAGE_SIZE);
@@ -638,7 +747,7 @@ static void test_native_edid(void) {
   assert(state.LfbAddress == 0x80000000 && state.VideoMem64K == 57);
   d.mode.FrameBufferBase = 0x100000000ULL;
   handoff();
-  assert(no_modes() && !is_armed());
+  assert(no_modes() && !has_vga());
   // A withdrawn mode does not return if the handoff is signalled again.
   assert(set_mode(&d.gop, 0) == EFI_SUCCESS);
   handoff();
@@ -652,7 +761,7 @@ static void test_native_edid(void) {
     if (i == 2) { edid[0] = 0; checksum(); d.edid.SizeOfEdid = 127; }
     if (i == 3) d.edid.Edid = NULL;
     assert(PrepareVbeDisplay() == EFI_SUCCESS && d.mode.Mode == 0);
-    install(image, 0x9d000, VideoLinear);
+    install(image, 0x9d000, VBE_RECORD_MODE);
     assert(state.Width == 1280 && state.Height == 720 && state.LfbAddress == 0x80000000);
     assert(!memcmp(block, (UINT8[128]){0}, 128));
   }
@@ -660,7 +769,7 @@ static void test_native_edid(void) {
   d.edid = (EFI_EDID_ACTIVE_PROTOCOL){ sizeof(edid), edid };
   d.failure = EFI_DEVICE_ERROR;
   assert(PrepareVbeDisplay() == EFI_SUCCESS && d.mode.Mode == 0);
-  install(image, 0x9d000, VideoLinear);
+  install(image, 0x9d000, VBE_RECORD_MODE);
   assert(state.Width == 1280 && state.Height == 720);
   d.failure = EFI_SUCCESS;
   // A preferred mode can have an unrepresentable address after SetMode.
@@ -700,6 +809,60 @@ static void test_switch(void) {
   d.mode.Info = NULL;
   assert(PrepareVbeDisplay() == EFI_NOT_FOUND);
   assert(!CanDescribeVbeMode());
+}
+
+// An output that firmware has left in mode 0, which VBE cannot describe.
+// Mode 1 can be tried, but its framebuffer is known only afterwards.
+static void setup_blt_only(OUTPUT *d, EFI_PHYSICAL_ADDRESS base) {
+  setup(d, 1024, 768, 1024);
+  d->mode.MaxMode = 2;
+  d->info[1] = d->info[0];
+  d->info[0].PixelFormat = PixelBltOnly;
+  d->base[1] = base;
+}
+
+// Only the selected output may be in another mode than firmware had chosen,
+// and only until it is restored.
+static void test_restored_modes(void) {
+  OUTPUT useless, high, linear;
+  setup_blt_only(&useless, 0);
+  setup_blt_only(&high, 0x100000000ULL);
+  setup_blt_only(&linear, 0x80000000);
+  outputs[0] = gST->ConsoleOutHandle = &useless;
+  outputs[1] = &high;
+  outputs[2] = &linear;
+
+  // Nothing is usable.
+  count = 1;
+  assert(PrepareVbeDisplay() == EFI_UNSUPPORTED && !backup.Output);
+  assert(useless.mode.Mode == 0 && useless.changes == 2);
+  // The high output is the best one and stays in its usable mode.
+  count = 2;
+  assert(PrepareVbeDisplay() == EFI_SUCCESS && mDisplayInfo.GOP == &high.gop);
+  assert(useless.mode.Mode == 0 && high.mode.Mode == 1);
+  RestoreGopMode(&backup);
+  assert(high.mode.Mode == 0 && high.changes == 2);
+  // It goes back to its mode when a better output turns up.
+  count = 3;
+  assert(PrepareVbeDisplay() == EFI_SUCCESS && mDisplayInfo.GOP == &linear.gop);
+  assert(useless.mode.Mode == 0 && high.mode.Mode == 0 && linear.mode.Mode == 1);
+  RestoreGopMode(&backup);
+  assert(linear.mode.Mode == 0 && linear.changes == 2);
+  RestoreGopMode(&backup); // once
+  assert(linear.changes == 2);
+
+  // A mode that is usable as found is not set again, now or later.
+  assert(set_mode(&linear.gop, 1) == EFI_SUCCESS);
+  linear.changes = 0;
+  assert(PrepareVbeDisplay() == EFI_SUCCESS && mDisplayInfo.GOP == &linear.gop);
+  RestoreGopMode(&backup);
+  assert(!linear.changes && linear.mode.Mode == 1);
+  // Neither is one that no switch has left.
+  setup_blt_only(&useless, 0);
+  useless.failure = EFI_DEVICE_ERROR;
+  count = 1;
+  assert(PrepareVbeDisplay() == EFI_UNSUPPORTED && useless.changes == 1);
+  count = 0;
 }
 
 // The one free page of the window, if any. Then the requests seen and the
@@ -742,9 +905,13 @@ static void test_handler_page(void) {
 int main(void) {
   EFI_SIMPLE_TEXT_INPUT_PROTOCOL input = { .Reset = reset_keys, .ReadKeyStroke = read_key };
   EFI_RUNTIME_SERVICES runtime = { .ResetSystem = reset_system };
-  EFI_SYSTEM_TABLE system = { .ConIn = &input, .RuntimeServices = &runtime };
+  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL console = {
+    .OutputString = output, .SetAttribute = set_attribute, .ClearScreen = clear_screen
+  };
+  EFI_SYSTEM_TABLE system = { .ConIn = &input, .ConOut = &console, .RuntimeServices = &runtime };
   EFI_BOOT_SERVICES services = { .HandleProtocol = protocol, .LocateHandleBuffer = locate,
-                                 .WaitForEvent = wait_key,
+                                 .LocateProtocol = locate_protocol,
+                                 .WaitForEvent = wait_key, .SetWatchdogTimer = set_watchdog,
                                  .AllocatePages = allocate_page, .FreePages = free_page };
   gST = &system;
   gBS = &services;
@@ -755,13 +922,16 @@ int main(void) {
   checksum();
   test_record_bytes();
   test_handler_page();
-  test_policy();
   test_vga_decoding();
-  test_high_framebuffer();
+  high = TRUE;
+  test_vga_decoding();
+  test_display_prompts();
   test_outputs();
   test_console_splitter();
   test_native_edid();
   test_switch();
+  test_restored_modes();
+  assert(!pools);
   puts("Passed GOP selection, display policy, VBE fallback, layout, stride, color and handler boundary checks.");
   return 0;
 }

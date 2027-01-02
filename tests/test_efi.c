@@ -31,10 +31,11 @@ UINTN EFIAPI StrLen(CONST CHAR16 *p) {
   while (p[n]) n++;
   return n;
 }
+UINTN EFIAPI StrSize(CONST CHAR16 *p) { return (StrLen(p) + 1) * sizeof(*p); }
 BOOLEAN EFIAPI CompareGuid(CONST GUID *a, CONST GUID *b) {
   return memcmp(a, b, sizeof(*a)) == 0;
 }
-VOID EFIAPI PrintFuncNameMessage(CONST BOOLEAN error, CONST CHAR8 *name,
+VOID EFIAPI PrintFuncNameMessage(MESSAGE_KIND kind, CONST CHAR8 *name,
                                 CONST CHAR16 *format, ...) {}
 
 static void test_paths(void) {
@@ -114,20 +115,25 @@ static void test_files(void) {
   assert(FileRead(&volume, L"x", &data, &n) == EFI_SUCCESS);
   assert(data != NULL && n == 7 && closes == 2);
   free(data);
+  info.FileSize = 0x1000001; // Nothing that is read here is that large.
+  assert(FileRead(&volume, L"x", &data, &n) == EFI_BAD_BUFFER_SIZE);
+  assert(data == NULL && n == 0 && closes == 3);
+  info.FileSize = 7;
+  closes = 2;
 
   open_status = EFI_WRITE_PROTECTED;
-  assert(OpenLogFile(&volume, L"x", &log) == EFI_WRITE_PROTECTED);
+  assert(OpenEmptyFile(&volume, L"x", &log) == EFI_WRITE_PROTECTED);
   assert(log == NULL && closes == 2);
   open_status = EFI_SUCCESS;
   info.Attribute = EFI_FILE_DIRECTORY;
-  assert(OpenLogFile(&volume, L"x", &log) == EFI_ACCESS_DENIED);
+  assert(OpenEmptyFile(&volume, L"x", &log) == EFI_ACCESS_DENIED);
   assert(log == NULL && closes == 3);
   info.Attribute = 0;
   truncate_status = EFI_DEVICE_ERROR;
-  assert(OpenLogFile(&volume, L"x", &log) == EFI_DEVICE_ERROR);
+  assert(OpenEmptyFile(&volume, L"x", &log) == EFI_DEVICE_ERROR);
   assert(log == NULL && closes == 4 && info.FileSize == 7);
   truncate_status = EFI_SUCCESS;
-  assert(OpenLogFile(&volume, L"x", &log) == EFI_SUCCESS);
+  assert(OpenEmptyFile(&volume, L"x", &log) == EFI_SUCCESS);
   assert(log == &file && info.FileSize == 0);
   assert(WriteLogEntry(log, "entry") == EFI_SUCCESS && flushes == 1);
   short_io = TRUE;
@@ -165,7 +171,7 @@ static EFI_STATUS EFIAPI start_image(EFI_HANDLE image, UINTN *n, CHAR16 **data) 
 // Launch and check that the caller is told to unload the image, or not.
 static void launch(EFI_STATUS expected, BOOLEAN loaded) {
   EFI_HANDLE image = &disk;
-  assert(Launch(&disk, L"x", NULL, &image) == expected);
+  assert(Launch(&disk, L"x", NULL, NULL, &image) == expected);
   assert(image == (loaded ? &child : NULL));
 }
 
@@ -195,7 +201,11 @@ static void test_launch(void) {
   launch(EFI_ABORTED, TRUE);
   start_status = EFI_SUCCESS;
   launch(EFI_SUCCESS, FALSE);
-  assert(starts == 2);
+  assert(starts == 2 && !child.LoadOptions && !child.LoadOptionsSize);
+  CHAR16 options[] = L"A B";
+  EFI_HANDLE image;
+  assert(Launch(&disk, L"x", options, NULL, &image) == EFI_SUCCESS);
+  assert(starts == 3 && child.LoadOptions == options && child.LoadOptionsSize == sizeof(options));
 }
 
 static EFI_GRAPHICS_OUTPUT_MODE_INFORMATION modes[2];

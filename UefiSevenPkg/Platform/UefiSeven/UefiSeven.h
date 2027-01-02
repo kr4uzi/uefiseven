@@ -34,12 +34,13 @@
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/CacheMaintenanceLib.h>
-#include <Library/IniParsingLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiApplicationEntryPoint.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
+
+#include "Settings.h"
 
 
 /**
@@ -69,9 +70,9 @@ typedef struct {
 } VBE_RECORD;
 #pragma pack()
 
-#define VBE_RECORD_MODE      BIT0   // the linear mode is offered
-#define VBE_RECORD_BGR       BIT1   // blue is the lowest byte of a pixel
-#define VBE_RECORD_MODE_12H  BIT2   // the handler may program mode 12h
+#define VBE_RECORD_MODE  BIT0   // the linear mode is offered
+#define VBE_RECORD_BGR   BIT1   // blue is the lowest byte of a pixel
+#define VBE_RECORD_VGA   BIT2   // the card's VGA registers can be reached
 
 // Not a multiple of 16, so 16 equal bytes never pass for a record.
 #define VBE_RECORD_SUM  0x5A
@@ -80,22 +81,6 @@ typedef enum {
   LOCK,
   UNLOCK
 } MEMORY_LOCK_OPERATION;
-
-// Ini key framebuffer_above_4g. What to do if the firmware maps the GOP
-// framebuffer at a physical address that the 32-bit VBE field cannot hold
-// and no VGA compatible card can show mode 12h instead.
-typedef enum {
-  FramebufferPrompt,    // ask the user
-  FramebufferContinue   // start Windows without video modes
-} FRAMEBUFFER_ABOVE_4G;
-
-// What the INT 10h handler offers to Windows.
-typedef enum {
-  VideoLinear,    // the firmware's linear mode through VBE
-  VideoMode12h,   // no VBE modes, 640x480 planar through standard VGA registers
-  VideoNone,      // no modes at all
-  VideoAsk        // undecided, the user chooses a FRAMEBUFFER_ABOVE_4G value
-} VIDEO_PLAN;
 
 
 /**
@@ -121,22 +106,10 @@ EnsureMemoryLock (
 #define VBE_RECORD_POINTER_OFFSET  0x210   // far pointer to the VBE_RECORD in use
 #define VBE_ENTRY_OFFSET           0x214
 
-FRAMEBUFFER_ABOVE_4G
-ParseFramebufferAbove4g (
-  IN CONST CHAR8  *Value
-  );
-
-VIDEO_PLAN
-DecideVideo (
-  IN BOOLEAN               LinearBelow4G,
-  IN BOOLEAN               VgaCompatible,
-  IN FRAMEBUFFER_ABOVE_4G  Choice
-  );
-
 EFI_STATUS
 PlanVideo (
-  IN  FRAMEBUFFER_ABOVE_4G  Choice,
-  OUT VIDEO_PLAN            *Plan
+  IN  CONST SETTINGS  *Settings,
+  OUT UINT8           *Flags
   );
 
 EFI_STATUS
@@ -148,14 +121,13 @@ EFI_STATUS
 BuildVbeImage (
   OUT UINT8                 *Image,
   IN  UINTN                 Capacity,
-  IN  EFI_PHYSICAL_ADDRESS  Target,
-  IN  VIDEO_PLAN            Plan
+  IN  EFI_PHYSICAL_ADDRESS  Target
   );
 
 VOID
 BuildVbeRecord (
   OUT VBE_RECORD  *Destination,
-  IN  VIDEO_PLAN  Plan
+  IN  UINT8       Flags
   );
 
 VOID

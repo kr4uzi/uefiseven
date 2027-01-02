@@ -216,6 +216,29 @@ OutputGop (
 }
 
 
+/** Put an output back in its previous mode. Does nothing if the mode was not
+    changed or has been restored already. **/
+VOID
+RestoreGopMode (
+  IN OUT GOP_BACKUP  *Backup
+  )
+{
+  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
+  EFI_STATUS                    Status;
+
+  // The output can be gone when the boot manager returns.
+  Gop = OutputGop (Backup->Output);
+  Backup->Output = NULL;
+  if (Gop == NULL) {
+    return;
+  }
+  Status = Gop->SetMode (Gop, Backup->Mode);
+  if (EFI_ERROR (Status)) {
+    PrintError (L"Cannot return the display to GOP mode %u (%r)\n", Backup->Mode, Status);
+  }
+}
+
+
 /** Cache the base block for INT 10h without advertising unavailable extensions. **/
 VOID
 CopyVbeEdid (
@@ -236,20 +259,28 @@ CopyVbeEdid (
 }
 
 
-/** Use the preferred timing if the monitor supplies a progressive one. **/
+/** Use the preferred timing if the monitor supplies a progressive one. Only
+    the output that is selected so far stays in another mode, and Backup
+    belongs to it. **/
 STATIC
 BOOLEAN
 TryVbeOutput (
-  IN EFI_HANDLE  Handle
+  IN     EFI_HANDLE  Handle,
+  IN OUT GOP_BACKUP  *Backup
   )
 {
-  CONST UINT8  *Data;
-  UINTN        Width;
-  UINTN        Height;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
+  GOP_BACKUP                    Previous;
+  CONST UINT8                   *Data;
+  UINTN                         Width;
+  UINTN                         Height;
 
-  if (!ReadGopMode (OutputGop (Handle))) {
+  Gop = OutputGop (Handle);
+  if (!ReadGopMode (Gop)) {
     return FALSE;
   }
+  Previous.Output = Handle;
+  Previous.Mode   = Gop->Mode->Mode;
 
   Width = Height = 0;
   Data = ActiveEdid (Handle);
@@ -264,25 +295,31 @@ TryVbeOutput (
   }
   if (!CanDescribeVbeMode ()) {
     SwitchVideoMode (0, 0);
-    if (!CanDescribeVbeMode ()) {
-      // Remember the first high output but prefer any usable linear VBE
-      // mode. Only the PCI checks in PlanVideo can enable planar VGA.
-      if ((mVbeOutput == NULL) && GopFrameFits (MAX_UINT64)) {
-        mVbeOutput = Handle;
-      }
-      return FALSE;
-    }
   }
+  if ((Gop->Mode != NULL) && (Gop->Mode->Mode == Previous.Mode)) {
+    Previous.Output = NULL;
+  }
+
+  // Remember the first high output but prefer any usable linear VBE
+  // mode. Only the PCI checks in PlanVideo can enable planar VGA.
+  if (!CanDescribeVbeMode () && ((mVbeOutput != NULL) || !GopFrameFits (MAX_UINT64))) {
+    RestoreGopMode (&Previous);
+    return FALSE;
+  }
+  // This output replaces a high one.
+  RestoreGopMode (Backup);
+  *Backup    = Previous;
   mVbeOutput = Handle;
-  return TRUE;
+  return CanDescribeVbeMode ();
 }
 
 
 /** Prefer the console. A console splitter may be BLT-only, so also check
-    physical outputs, trying those with active EDID before the others. **/
+    physical outputs, trying those with active EDID before the others. Backup
+    receives the previous mode of the selected output if it was changed. **/
 EFI_STATUS
 PrepareVbeDisplay (
-  VOID
+  OUT GOP_BACKUP  *Backup
   )
 {
   EFI_GRAPHICS_OUTPUT_PROTOCOL  *Output;
@@ -295,9 +332,10 @@ PrepareVbeDisplay (
   UINTN                         Pass;
 
   mVbeOutput = NULL;
+  Backup->Output = NULL;
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiGraphicsOutputProtocolGuid, NULL, &Count, &Handles);
   if (EFI_ERROR (Status)) {
-    TryVbeOutput (gST->ConsoleOutHandle);
+    TryVbeOutput (gST->ConsoleOutHandle, Backup);
     return (mVbeOutput != NULL) ? EFI_SUCCESS : Status;
   }
 
@@ -309,18 +347,19 @@ PrepareVbeDisplay (
     if ((Handles[Index] != gST->ConsoleOutHandle) && (Output != NULL) && (Output->Mode != NULL) &&
         (Output->Mode->FrameBufferBase == ConsoleBase)) {
       Splitter = TRUE;
-      if (TryVbeOutput (Handles[Index])) {
+      if (TryVbeOutput (Handles[Index], Backup)) {
         goto Found;
       }
     }
   }
-  if (!Splitter && TryVbeOutput (gST->ConsoleOutHandle)) {
+  if (!Splitter && TryVbeOutput (gST->ConsoleOutHandle, Backup)) {
     goto Found;
   }
   for (Pass = 0; Pass < 2; Pass++) {
     for (Index = 0; Index < Count; Index++) {
       if ((Handles[Index] != gST->ConsoleOutHandle) && (Handles[Index] != mVbeOutput) &&
-          ((ActiveEdid (Handles[Index]) != NULL) == (Pass == 0)) && TryVbeOutput (Handles[Index])) {
+          ((ActiveEdid (Handles[Index]) != NULL) == (Pass == 0)) &&
+          TryVbeOutput (Handles[Index], Backup)) {
         goto Found;
       }
     }

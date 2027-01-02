@@ -1,7 +1,7 @@
 ;------------------------------------------------------------------------------
 ; @file
-; Provide the firmware's linear mode to the Windows 7 VGA driver. If that
-; mode cannot be described, it can program standard VGA mode 12h instead.
+; Provide the firmware's linear mode to the Windows 7 VGA driver, and standard
+; VGA mode 12h for its stop screen or if the linear mode cannot be described.
 ;
 ; Adapted from VbeShim.asm from the Qemu project.
 ;
@@ -51,7 +51,7 @@ ORG 0
 %define RECORD_SUM           0x5a
 %define RECORD_MODE          0x01           ; the linear mode is offered
 %define RECORD_BGR           0x02           ; blue is the lowest byte of a pixel
-%define RECORD_MODE_12H      0x04           ; mode 12h may be programmed
+%define RECORD_VGA           0x04           ; the card's VGA registers can be reached
 
 ; Fields of the VBE controller and mode blocks that come from the record.
 %define INFO_MODE_LIST       0x0e
@@ -257,10 +257,10 @@ GetMode:
 
 IsPlanar:
   ; Outputs:
-  ;   ZF    = set if mode 12h is armed and is the current video mode
+  ;   ZF    = set if SetLegacyMode has switched the display to mode 12h
   mov        si, bp
   not        si
-  test       si, RECORD_MODE_12H
+  test       si, RECORD_VGA
   jnz        .done
   cmp        byte [BDA_VIDEO_MODE], 0x12
 .done:
@@ -351,7 +351,10 @@ SetLegacyMode:
   ;   AL    = video mode flag (20h for mode > 7, 30h for 0-5,7 and 3Fh for 6)
   ; Notes:
   ;   Windows asks for mode 12h (640x480, four planes) to draw a stop
-  ;   screen and for text mode 03h, which is acknowledged without changes.
+  ;   screen, or at its start if there is no linear mode. It is programmed
+  ;   if the VGA registers can be reached. There is no way back.
+  ;   Text mode 03h is part of every start between two calls of SetMode. It
+  ;   is acknowledged and must not touch the display.
   ;   Any other mode returns with AX as passed.
   DebugLog   StrSetLegacyMode
 
@@ -360,7 +363,7 @@ SetLegacyMode:
   cmp        al, 0x12
   jne        Return
   mov        al, 0x20
-  test       bp, RECORD_MODE_12H
+  test       bp, RECORD_VGA
   jz         Return
 
   pusha

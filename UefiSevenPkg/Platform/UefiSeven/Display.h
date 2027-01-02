@@ -49,6 +49,13 @@ typedef struct {
   UINTN                         FrameBufferSize;
 } DISPLAY_INFO;
 
+// An output whose GOP mode was changed, and the mode it had before. No
+// output means unchanged.
+typedef struct {
+  EFI_HANDLE  Output;
+  UINT32      Mode;
+} GOP_BACKUP;
+
 
 /**
   -----------------------------------------------------------------------------
@@ -94,9 +101,14 @@ CopyVbeEdid (
   OUT UINT8  *Block
   );
 
+VOID
+RestoreGopMode (
+  IN OUT GOP_BACKUP  *Backup
+  );
+
 EFI_STATUS
 PrepareVbeDisplay (
-  VOID
+  OUT GOP_BACKUP  *Backup
   );
 
 BOOLEAN

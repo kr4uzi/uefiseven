@@ -14,6 +14,7 @@
 **/
 
 #include "UefiSeven.h"
+#include "BootConfiguration.h"
 #include "Display.h"
 #include "Util.h"
 #include "Filesystem.h"
@@ -22,6 +23,7 @@
 #include <Guid/GlobalVariable.h>
 #include <IndustryStandard/Acpi.h>
 #include <IndustryStandard/Pci22.h>
+#include <Protocol/MemoryAttribute.h>
 #include <Protocol/PciIo.h>
 
 
@@ -37,14 +39,23 @@ STATIC BOOLEAN          mVerboseMode    = FALSE;
 STATIC BOOLEAN          mLogToFile      = FALSE;
 STATIC EFI_FILE_HANDLE  mLogFileHandle  = NULL;
 
-// The ExitBootServices notification needs these four.
+// The ExitBootServices notification needs these two.
 DISPLAY_INFO  mDisplayInfo;
-// What the handler's record says. Leaving boot services can only reduce it.
-VIDEO_PLAN    mVideoPlan  = VideoNone;
-// Bytes from the GOP base to the end of the matching PCI aperture, and
-// the base that this was checked for.
-STATIC UINT64                mLegacyVgaBytes;
-STATIC EFI_PHYSICAL_ADDRESS  mVgaBase;
+// VBE_RECORD_MODE and VBE_RECORD_VGA for the handler's record. Leaving boot
+// services can only take away the first one.
+UINT8         mVideoFlags;
+// The card behind the GOP framebuffer and the PCI attributes that it still
+// needs for its VGA registers. Valid if FindVgaRegisters has found these.
+STATIC EFI_PCI_IO_PROTOCOL  *mVgaPci;
+STATIC UINT64               mVgaMissing;
+
+
+// Whose standard VGA registers can be used.
+typedef enum {
+  VgaMissing,   // nobody's, or UefiSeven cannot tell
+  VgaShared,    // another card answers, perhaps besides this one
+  VgaOwn        // those of the card that shows the GOP framebuffer
+} VGA_REGISTERS;
 
 
 STATIC_ASSERT (sizeof (VBE_INFO) + sizeof (VBE_MODE_INFO) == VBE_RECORD_OFFSET, "Wrong record offset");
@@ -77,44 +88,173 @@ STATIC_ASSERT (OFFSET_OF (VBE_RECORD, Flags) == 12, "Record differs from Int10hH
 #define HANDLER_PAGE_FIRST  0x90000
 #define HANDLER_PAGE_LAST   0x9F000
 
-// Shown through PrintError, which formats into DEBUG_MESSAGE_LENGTH characters.
-STATIC CONST CHAR16  mAbove4gPrompt[] =
+// The prompts. PrintPrompt takes them as format strings, since only there does
+// a line end also return the cursor to the first column. AskToContinue reads
+// the key.
+#define PROMPT_KEYS \
+  L"\n" \
+  L"  S  Shut down\n" \
+  L"  C  Continue\n"
+
+#define HOW_TO_SKIP(Setting) \
+  L"\n" \
+  L"To skip this prompt, set " Setting L" in UefiSeven.ini.\n"
+
+// For UefiSeven.ini with an INVALID_LINES.
+STATIC CONST CHAR16  mInvalidLines[] =
+  L"Mistakes in UefiSeven.ini\n"
+  L"\n"
+  L"UefiSeven does not understand these lines of its settings file:\n"
+  L"\n"
+  L"%s"
+  L"\n"
+  L"Please correct the file. It is in the same folder as UefiSeven. Continuing\n"
+  L"ignores these lines. A setting without a valid line has its default value.\n"
+  PROMPT_KEYS;
+
+// For a framebuffer above 4 GiB.
+STATIC CONST CHAR16  mAbove4g[] =
   L"Display framebuffer above 4 GiB\n"
   L"\n"
   L"The firmware has placed the display framebuffer at a memory address above\n"
   L"4 GiB. This is about the address, not the amount of RAM or video memory.\n"
-  L"The display support built into Windows 7 cannot use such a framebuffer.\n"
+  L"The display driver built into Windows 7 cannot use such a framebuffer.\n"
+  L"The firmware setting behind this is usually called \"Above 4G Decoding\" or\n"
+  L"\"Above 4G MMIO\".\n"
   L"\n"
-  L"Recommended: turn off \"Above 4G Decoding\" (also called \"Above 4G MMIO\")\n"
-  L"in the firmware setup.\n"
+  L"Turning that setting off is the reliable fix. Otherwise Windows has at most\n"
+  L"the 640x480 VGA mode, which works only on some cards. On others the screen\n"
+  L"stays on the boot picture although Windows is running.\n"
+  PROMPT_KEYS
+  HOW_TO_SKIP (L"framebuffer_above_4g=continue");
+
+// For a computer without VGA registers, wherever the framebuffer is.
+STATIC CONST CHAR16  mNoVga[] =
+  L"Graphics card without VGA registers\n"
   L"\n"
-  L"  S  Shut down, so that you can change the firmware setting\n"
-  L"  C  Continue. Windows starts with no picture until a graphics driver\n"
-  L"     from the GPU vendor is loaded. To skip this prompt, set\n"
-  L"     framebuffer_above_4g=continue in UefiSeven.ini.\n";
+  L"UefiSeven has found no standard VGA registers, neither on this graphics card\n"
+  L"nor on another one. Windows 7 will probably show no picture until a driver\n"
+  L"made for this card is installed. There will be no stop screen (blue screen)\n"
+  L"even then.\n"
+  L"\n"
+  L"UefiSeven cannot change that, and turning off \"Above 4G Decoding\" in the\n"
+  L"firmware setup does not help either. The driver can be part of the Windows\n"
+  L"image or be installed over the network.\n"
+  PROMPT_KEYS
+  HOW_TO_SKIP (L"no_vga_registers=continue");
 
-STATIC_ASSERT (ARRAY_SIZE (mAbove4gPrompt) <= DEBUG_MESSAGE_LENGTH, "Prompt would be cut off");
+// For firmware that keeps page zero. What Windows needs to start then is the
+// matter of the next three.
+STATIC CONST CHAR16  mNoPageZero[] =
+  L"No video services for Windows 7\n"
+  L"\n"
+  L"This firmware does not let applications use the first 4 KiB of memory.\n"
+  L"Windows 7 looks for its video services there, so UefiSeven cannot provide\n"
+  L"them. This is typical of firmware built from EDK II stable202508 or later.\n"
+  L"\n"
+  L"Continuing starts Windows anyway, but probably without a picture: the screen\n"
+  L"stays at \"Starting Windows\" until a display driver made for the graphics\n"
+  L"card is installed, for example over the network or in a prepared Windows\n"
+  L"image. If the boot configuration of Windows needs a change for this, you are\n"
+  L"asked about that next.\n"
+  PROMPT_KEYS
+  HOW_TO_SKIP (L"page_zero_refused=continue");
+
+// For a boot configuration that lacks the setting.
+STATIC CONST CHAR16  mBootConfigurationChange[] =
+  L"Windows 7 needs a change to its boot configuration\n"
+  L"\n"
+  L"On this firmware Windows 7 starts only with a boot configuration that tells\n"
+  L"it to leave the first 4 KiB of memory alone. This one does not. UefiSeven can\n"
+  L"set \"avoidlowmemory\" to 0x1000 for that. It changes nothing else and makes\n"
+  L"a backup first:\n"
+  L"\n"
+  L"  File    " BCD_PATH L"\n"
+  L"  Backup  " BCD_BACKUP_PATH L"\n"
+  L"\n"
+  L"Windows then starts, but probably without a picture until a display driver\n"
+  L"made for the graphics card is installed.\n"
+  L"\n"
+  L"  S  Shut down\n"
+  L"  E  Edit the file and continue\n"
+  L"  C  Continue without the change. Windows will not start.\n"
+  L"\n"
+  L"To always allow this change without a prompt, set\n"
+  L"boot_configuration_change=allow in UefiSeven.ini.\n";
+
+// For a file that UefiSeven cannot use or change, with its path, the reason and
+// perhaps mOldBackup.
+STATIC CONST CHAR16  mBootConfigurationProblem[] =
+  L"Windows 7 will probably not start\n"
+  L"\n"
+  L"On this firmware Windows 7 starts only with a boot configuration that tells\n"
+  L"it to leave the first 4 KiB of memory alone. UefiSeven cannot take care of\n"
+  L"that because of this file:\n"
+  L"\n"
+  L"  %s\n"
+  L"  %s\n"
+  L"\n"
+  L"The boot configuration is as it was before. In a running Windows that uses\n"
+  L"it, an administrator can make the change with this command:\n"
+  L"\n"
+  L"  bcdedit /set {globalsettings} avoidlowmemory 0x1000\n"
+  L"%s"
+  PROMPT_KEYS;
+
+// Not a format string, hence the complete line ends.
+STATIC CONST CHAR16  mOldBackup[] =
+  L"\r\n"
+  L"There is a backup from an earlier change. UefiSeven does not restore it by\r\n"
+  L"itself, because it lacks everything that was changed later:\r\n"
+  L"\r\n"
+  L"  " BCD_BACKUP_PATH L"\r\n";
+
+// For a file that a change has left half-written, with the reason.
+STATIC CONST CHAR16  mBootConfigurationDamaged[] =
+  L"The boot configuration may be damaged\n"
+  L"\n"
+  L"UefiSeven could not complete a change of this file and could not restore it\n"
+  L"from the backup either. Windows will probably not start.\n"
+  L"\n"
+  L"  File    " BCD_PATH L"\n"
+  L"  Reason  %s\n"
+  L"  Backup  " BCD_BACKUP_PATH L"\n"
+  L"\n"
+  L"UefiSeven tries to restore the file again at the next start. If that does\n"
+  L"not help, replace the file by the backup on another computer or in a recovery\n"
+  L"environment.\n"
+  PROMPT_KEYS;
+
+// Every line end becomes two characters. A text screen has 25 lines.
+STATIC_ASSERT (ARRAY_SIZE (mInvalidLines) + sizeof (((INVALID_LINES *)0)->Text) / sizeof (CHAR16) + 25 <=
+               DEBUG_MESSAGE_LENGTH, "Prompt would be cut off");
+STATIC_ASSERT (ARRAY_SIZE (mAbove4g) + 25 <= DEBUG_MESSAGE_LENGTH, "Prompt would be cut off");
+STATIC_ASSERT (ARRAY_SIZE (mNoVga) + 25 <= DEBUG_MESSAGE_LENGTH, "Prompt would be cut off");
+STATIC_ASSERT (ARRAY_SIZE (mNoPageZero) + 25 <= DEBUG_MESSAGE_LENGTH, "Prompt would be cut off");
+STATIC_ASSERT (ARRAY_SIZE (mBootConfigurationChange) + 25 <= DEBUG_MESSAGE_LENGTH, "Prompt would be cut off");
+// The path and the reason are at most a line each.
+STATIC_ASSERT (ARRAY_SIZE (mBootConfigurationProblem) + ARRAY_SIZE (mOldBackup) + 185 <= DEBUG_MESSAGE_LENGTH,
+               "Prompt would be cut off");
+STATIC_ASSERT (ARRAY_SIZE (mBootConfigurationDamaged) + 105 <= DEBUG_MESSAGE_LENGTH, "Prompt would be cut off");
+
+// The Windows boot manager then leaves the first 4 KiB of memory alone while it
+// starts. The GUID is what Windows itself puts into its boot entry, and it must
+// come last. Windows writes to this string.
+STATIC CHAR16  mAvoidLowMemory[] = L"AVOIDLOWMEMORY=4096 BCDOBJECT={9dea862c-5cdd-4e70-acc1-f32b344d4795}";
 
 
-/** Check the existing route without enabling any PCI resources. Firmware
+/** Check whether the GOP framebuffer belongs to this PCI device. Firmware
     reports host addresses here, including for 64-bit BARs. GOP can start
     inside the framebuffer aperture, not necessarily at BAR 0. **/
 STATIC
 BOOLEAN
-HasLegacyVgaRoute (
+HasFramebuffer (
   IN EFI_PCI_IO_PROTOCOL  *Pci
   )
 {
-  UINT64                             Attributes;
   UINT8                              Bar;
   EFI_ACPI_ADDRESS_SPACE_DESCRIPTOR  *Range;
   UINT64                             Offset;
-
-  if (EFI_ERROR (Pci->Attributes (Pci, EfiPciIoAttributeOperationGet, 0, &Attributes)) ||
-      ((Attributes & EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY) == 0) ||
-      ((Attributes & (EFI_PCI_IO_ATTRIBUTE_VGA_IO | EFI_PCI_IO_ATTRIBUTE_VGA_IO_16)) == 0)) {
-    return FALSE;
-  }
 
   for (Bar = 0; Bar < PCI_MAX_BAR; Bar++) {
     if (EFI_ERROR (Pci->GetBarAttributes (Pci, Bar, NULL, (VOID **)&Range))) {
@@ -129,7 +269,6 @@ HasLegacyVgaRoute (
         (Range->AddrLen != 0) && (Range->AddrLen - 1 <= MAX_UINT64 - Range->AddrRangeMin)) {
       Offset = mDisplayInfo.FrameBufferBase - Range->AddrRangeMin;
       if ((Offset < Range->AddrLen) && (mDisplayInfo.FrameBufferSize <= Range->AddrLen - Offset)) {
-        mLegacyVgaBytes = Range->AddrLen - Offset;
         FreePool (Range);
         return TRUE;
       }
@@ -140,13 +279,46 @@ HasLegacyVgaRoute (
 }
 
 
-/** Decide whether the handler may program mode 12h through the standard
-    VGA ports. Legacy ports are global. Require exactly one I/O decoder
-    even if the second adapter is a legacy VGA device or uses a different
-    framebuffer. **/
+/** Find out which PCI attributes have to be enabled before the card answers
+    at the standard VGA ports and memory. Changes nothing. Fails if the card
+    or a bridge above it does not support one of them. **/
 STATIC
 BOOLEAN
-IsVgaCompatible (
+CanRouteVga (
+  IN  EFI_PCI_IO_PROTOCOL  *Pci,
+  IN  UINT16               Command,
+  OUT UINT64               *Missing
+  )
+{
+  UINT64  Current;
+  UINT64  Supported;
+
+  if (EFI_ERROR (Pci->Attributes (Pci, EfiPciIoAttributeOperationGet, 0, &Current)) ||
+      EFI_ERROR (Pci->Attributes (Pci, EfiPciIoAttributeOperationSupported, 0, &Supported))) {
+    return FALSE;
+  }
+  *Missing = EFI_PCI_IO_ATTRIBUTE_VGA_MEMORY & ~Current;
+  // The two differ in the decoding of port aliases, which the handler does
+  // not use. They must not be enabled together.
+  if ((Current & (EFI_PCI_IO_ATTRIBUTE_VGA_IO | EFI_PCI_IO_ATTRIBUTE_VGA_IO_16)) == 0) {
+    *Missing |= ((Supported & EFI_PCI_IO_ATTRIBUTE_VGA_IO_16) != 0) ?
+                EFI_PCI_IO_ATTRIBUTE_VGA_IO_16 : EFI_PCI_IO_ATTRIBUTE_VGA_IO;
+  }
+  // Firmware can have set this bit without the protocol. It is then not ours
+  // to clear.
+  if ((Command & EFI_PCI_COMMAND_IO_SPACE) == 0) {
+    *Missing |= EFI_PCI_IO_ATTRIBUTE_IO;
+  }
+  return (*Missing & ~Supported) == 0;
+}
+
+
+/** Find out whose standard VGA registers answer. Legacy ports are global, so
+    the card that shows the GOP framebuffer has them for itself only if no
+    other adapter decodes I/O, not even a legacy VGA device. **/
+STATIC
+VGA_REGISTERS
+FindVgaRegisters (
   VOID
   )
 {
@@ -155,74 +327,43 @@ IsVgaCompatible (
   PCI_TYPE00           Device;
   UINTN                Count;
   UINTN                Index;
-  BOOLEAN              Found;
+  BOOLEAN              Displays;
+  BOOLEAN              Own;
+  BOOLEAN              Other;
 
-  mVgaBase = mDisplayInfo.FrameBufferBase;
-  mLegacyVgaBytes = 0;
   if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiPciIoProtocolGuid, NULL, &Count, &Handles))) {
-    return FALSE;
+    return VgaMissing;
   }
-  Found = FALSE;
+  Own   = FALSE;
+  Other = FALSE;
   for (Index = 0; Index < Count; Index++) {
     if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiPciIoProtocolGuid, (VOID **)&Pci)) ||
         EFI_ERROR (Pci->Pci.Read (Pci, EfiPciIoWidthUint32, 0, sizeof (Device) / sizeof (UINT32), &Device))) {
-      Found = FALSE;
+      Own   = FALSE;
+      Other = FALSE;
       break;
     }
-    if ((!IS_CLASS2 (&Device, PCI_CLASS_DISPLAY, PCI_CLASS_DISPLAY_VGA) && !IS_PCI_OLD_VGA (&Device)) ||
-        ((Device.Hdr.Command & EFI_PCI_COMMAND_IO_SPACE) == 0)) {
+    if (!IS_CLASS2 (&Device, PCI_CLASS_DISPLAY, PCI_CLASS_DISPLAY_VGA) && !IS_PCI_OLD_VGA (&Device)) {
       continue;
     }
-    if (Found || !IS_PCI_VGA (&Device) ||
-        ((Device.Hdr.HeaderType & HEADER_LAYOUT_CODE) != HEADER_TYPE_DEVICE) ||
-        ((Device.Hdr.Command & EFI_PCI_COMMAND_MEMORY_SPACE) == 0) ||
-        !HasLegacyVgaRoute (Pci)) {
-      Found = FALSE;
-      break;
+    Displays = HasFramebuffer (Pci);
+    if (Own || !Displays) {
+      Other = (BOOLEAN)(Other || Displays || ((Device.Hdr.Command & EFI_PCI_COMMAND_IO_SPACE) != 0));
+    } else if (IS_PCI_VGA (&Device) && ((Device.Hdr.HeaderType & HEADER_LAYOUT_CODE) == HEADER_TYPE_DEVICE) &&
+               ((Device.Hdr.Command & EFI_PCI_COMMAND_MEMORY_SPACE) != 0) &&
+               CanRouteVga (Pci, Device.Hdr.Command, &mVgaMissing)) {
+      Own     = TRUE;
+      mVgaPci = Pci;
     }
-    Found = TRUE;
   }
   FreePool (Handles);
-  return Found;
+  return Other ? VgaShared : (Own ? VgaOwn : VgaMissing);
 }
 
 
-/** The display policy. Mode 12h is a one-way switch, so it is armed only
-    if the linear mode cannot be offered. **/
-VIDEO_PLAN
-DecideVideo (
-  IN BOOLEAN               LinearBelow4G,
-  IN BOOLEAN               VgaCompatible,
-  IN FRAMEBUFFER_ABOVE_4G  Choice
-  )
-{
-  if (LinearBelow4G) {
-    return VideoLinear;
-  }
-  if (VgaCompatible) {
-    return VideoMode12h;
-  }
-  switch (Choice) {
-    case FramebufferContinue:
-      return VideoNone;
-    default:
-      return VideoAsk;
-  }
-}
-
-
-FRAMEBUFFER_ABOVE_4G
-ParseFramebufferAbove4g (
-  IN CONST CHAR8  *Value
-  )
-{
-  if ((Value != NULL) && (AsciiStrCmp (Value, "continue") == 0)) {
-    return FramebufferContinue;
-  }
-  return FramebufferPrompt;
-}
-
-
+/** Wait for a key without a time limit. Firmware starts a boot option under
+    a watchdog, which would reset the computer after 5 minutes. It is armed
+    again for what comes next, like the firmware's boot manager does. **/
 STATIC
 CHAR16
 WaitForKey (
@@ -232,56 +373,87 @@ WaitForKey (
   EFI_INPUT_KEY  Key = { 0, 0 };
   UINTN          EventIndex;
 
+  gBS->SetWatchdogTimer (0, 0, 0, NULL);
   gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &EventIndex);
+  // The firmware reserves the codes up to 0xFFFF.
+  gBS->SetWatchdogTimer (5 * 60, 0x10000, 0, NULL);
   gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
   return Key.UnicodeChar;
 }
 
 
-/** Explain the high framebuffer and return the user's choice. Shutting
-    down does not return. **/
+/** Wait for the answer to one of the prompts, which is on the screen already.
+    Returns FALSE if the user wants to continue and TRUE for the letter Extra,
+    if the prompt offers one more. Shutting down does not return. **/
 STATIC
-FRAMEBUFFER_ABOVE_4G
-AskFramebufferAbove4g (
-  VOID
+BOOLEAN
+Ask (
+  IN CHAR16  Extra OPTIONAL
   )
 {
-  PrintError (L"%s", mAbove4gPrompt);
+  CHAR16  Key;
+
   gST->ConIn->Reset (gST->ConIn, FALSE);
   while (TRUE) {
-    switch (WaitForKey ()) {
-      case L's':
-      case L'S':
-        gST->RuntimeServices->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
-        break;
-      case L'c':
-      case L'C':
-        return FramebufferContinue;
+    Key = CharToUpper (WaitForKey ());
+    if (Key == L'C') {
+      return FALSE;
+    }
+    if ((Key == Extra) && (Key != CHAR_NULL)) {
+      return TRUE;
+    }
+    if (Key == L'S') {
+      gST->RuntimeServices->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
     }
   }
 }
 
 
-/** Collect the facts for DecideVideo and ask the user if it says so. **/
-EFI_STATUS
-PlanVideo (
-  IN  FRAMEBUFFER_ABOVE_4G  Choice,
-  OUT VIDEO_PLAN            *Plan
+/** Wait until the user wants to continue. **/
+STATIC
+VOID
+AskToContinue (
+  VOID
   )
 {
-  BOOLEAN  Linear;
-  BOOLEAN  Vga;
+  Ask (CHAR_NULL);
+}
+
+
+/** Find out what the handler can do with the display, as flags of the
+    record. If Windows probably shows no picture, the user is asked once
+    whether to go on. Missing VGA registers come first, since no firmware
+    setting adds them. **/
+EFI_STATUS
+PlanVideo (
+  IN  CONST SETTINGS  *Settings,
+  OUT UINT8           *Flags
+  )
+{
+  VGA_REGISTERS  Vga;
+  CONST CHAR16   *Prompt;
+  BOOLEAN        Continue;
 
   // Console activity since selection can have changed the physical surface.
   if (!ReadGopMode (mDisplayInfo.GOP) || !GopFrameFits (MAX_UINT64)) {
     return EFI_UNSUPPORTED;
   }
-  Linear = CanDescribeVbeMode ();
-  // The PCI bus is examined only if mode 12h would be armed.
-  Vga    = !Linear && IsVgaCompatible ();
-  *Plan  = DecideVideo (Linear, Vga, Choice);
-  if (*Plan == VideoAsk) {
-    *Plan = DecideVideo (Linear, Vga, AskFramebufferAbove4g ());
+  Vga    = FindVgaRegisters ();
+  *Flags = (UINT8)((CanDescribeVbeMode () ? VBE_RECORD_MODE : 0) | ((Vga == VgaOwn) ? VBE_RECORD_VGA : 0));
+  if (Vga == VgaMissing) {
+    Prompt   = mNoVga;
+    Continue = Settings->ContinueWithoutVga;
+  } else if ((*Flags & VBE_RECORD_MODE) == 0) {
+    Prompt   = mAbove4g;
+    Continue = Settings->ContinueAbove4g;
+  } else {
+    // Another card's registers are enough for a picture, see
+    // docs/windows-int10h-emulator.md. Only the stop screen is lost.
+    return EFI_SUCCESS;
+  }
+  if (!Continue) {
+    PrintPrompt (Prompt);
+    AskToContinue ();
   }
   return EFI_SUCCESS;
 }
@@ -296,8 +468,7 @@ EFI_STATUS
 BuildVbeImage (
   OUT UINT8                 *Image,
   IN  UINTN                 Capacity,
-  IN  EFI_PHYSICAL_ADDRESS  Target,
-  IN  VIDEO_PLAN            Plan
+  IN  EFI_PHYSICAL_ADDRESS  Target
   )
 {
   UINT32                Segment;
@@ -310,11 +481,6 @@ BuildVbeImage (
       (Target < EFI_PAGE_SIZE) || ((Target & 0xF) != 0) ||
       (Target > 0x100000 - sizeof (INT10H_HANDLER))) {
     return EFI_INVALID_PARAMETER;
-  }
-
-  // Never describe a surface that changed after the plan was made.
-  if ((Plan == VideoLinear) && !(ReadGopMode (mDisplayInfo.GOP) && CanDescribeVbeMode ())) {
-    return EFI_UNSUPPORTED;
   }
 
   //
@@ -381,32 +547,30 @@ BuildVbeImage (
 }
 
 
-/** Describe mDisplayInfo for the handler as far as Plan allows. A record
-    without the linear mode carries no geometry, so that no stale physical
-    address is published. Also runs at ExitBootServices and must not call
-    EFI services. **/
+/** Tell the handler what it can do with the display. Flags are those of
+    PlanVideo. A record without the linear mode carries no geometry, so that
+    no stale physical address is published. Also runs at ExitBootServices and
+    must not call EFI services. **/
 VOID
 BuildVbeRecord (
   OUT VBE_RECORD  *Destination,
-  IN  VIDEO_PLAN  Plan
+  IN  UINT8       Flags
   )
 {
   VBE_RECORD  Record;
   UINTN       Index;
 
   ZeroMem (&Record, sizeof (Record));
-  if (Plan == VideoLinear) {
+  Record.Flags = Flags;
+  if ((Flags & VBE_RECORD_MODE) != 0) {
     Record.Width            = (UINT16)mDisplayInfo.HorizontalResolution;
     Record.Height           = (UINT16)mDisplayInfo.VerticalResolution;
     Record.BytesPerScanLine = (UINT16)(mDisplayInfo.PixelsPerScanLine * 4);
     Record.LfbAddress       = (UINT32)mDisplayInfo.FrameBufferBase;
     Record.VideoMem64K      = (UINT16)MIN (((UINT64)mDisplayInfo.FrameBufferSize - 1) / 65536 + 1, MAX_UINT16);
-    Record.Flags            = VBE_RECORD_MODE;
     if (mDisplayInfo.PixelFormat == PixelBlueGreenRedReserved8BitPerColor) {
       Record.Flags |= VBE_RECORD_BGR;
     }
-  } else if (Plan == VideoMode12h) {
-    Record.Flags = VBE_RECORD_MODE_12H;
   }
 
   Record.Check = VBE_RECORD_SUM;
@@ -427,22 +591,13 @@ RefreshVbeRecord (
   IN VOID       *Context
   )
 {
-  BOOLEAN  Linear;
-
-  // Nobody can be asked here, so the plan made before the launch stands.
-  // A mode that was not offered stays away, even if the loader has moved
-  // the framebuffer below 4 GiB.
-  Linear = ReadGopMode (mDisplayInfo.GOP) && CanDescribeVbeMode ();
-  // VGA may still be usable after a change to a pixel mask mode, but not
-  // once the surface has left the PCI range that was checked.
-  if (((mVideoPlan == VideoLinear) && !Linear) ||
-      ((mVideoPlan == VideoMode12h) &&
-       ((mVgaBase != mDisplayInfo.FrameBufferBase) ||
-        (mDisplayInfo.PixelFormat >= PixelBltOnly) || (mDisplayInfo.FrameBufferSize == 0) ||
-        (mDisplayInfo.FrameBufferSize > mLegacyVgaBytes)))) {
-    mVideoPlan = VideoNone;
+  // Nobody can be asked here. A mode that was not offered stays away, even if
+  // the loader has moved the framebuffer below 4 GiB. Whatever the loader has
+  // selected, the card and the way to its registers are the same.
+  if (!ReadGopMode (mDisplayInfo.GOP) || !CanDescribeVbeMode ()) {
+    mVideoFlags &= (UINT8)~VBE_RECORD_MODE;
   }
-  BuildVbeRecord ((VBE_RECORD *)Context, mVideoPlan);
+  BuildVbeRecord ((VBE_RECORD *)Context, mVideoFlags);
 }
 
 
@@ -622,7 +777,9 @@ typedef struct {
 // Everything that UefiSeven has changed for the handler and the launch, in
 // this order. Zero means unchanged. RollBack undoes it.
 typedef struct {
+  GOP_BACKUP            Display;
   EFI_PHYSICAL_ADDRESS  Page;             // reserved for the handler
+  UINT64                VgaAttributes;    // enabled on mVgaPci
   VIDEO_ROM_BACKUP      Rom;              // used instead if no page is free
   EFI_EVENT             ModeEvent;
   BOOLEAN               PageZeroChanged;  // the next three are what it held
@@ -637,11 +794,55 @@ typedef struct {
   VBE_RECORD            *Record;
 } INSTALLATION;
 
-// What the user has configured, apart from where messages go.
-typedef struct {
-  BOOLEAN               ForceFakeVesa;
-  FRAMEBUFFER_ABOVE_4G  FramebufferAbove4g;
-} SETTINGS;
+
+/** Undo EnableVgaRoute. Does nothing if that has changed nothing. The PCI
+    bus driver of EDK II leaves the bridges above the card as they are. **/
+STATIC
+VOID
+RestoreVgaRoute (
+  IN OUT UINT64  *Enabled
+  )
+{
+  if ((*Enabled != 0) &&
+      EFI_ERROR (mVgaPci->Attributes (mVgaPci, EfiPciIoAttributeOperationDisable, *Enabled, NULL))) {
+    PrintError (L"Cannot disable the VGA registers of the card again\n");
+  }
+  *Enabled = 0;
+}
+
+
+/** Let the card answer at the standard VGA ports and memory, as far as the
+    firmware has not done so. Bridges above the card are the task of the PCI
+    bus driver. That of EDK II refuses if another card is routed already. **/
+STATIC
+BOOLEAN
+EnableVgaRoute (
+  OUT UINT64  *Enabled
+  )
+{
+  EFI_STATUS  Status;
+  UINT64      Current;
+
+  PrintDebug (L"PCI attributes to enable for VGA: %Lx\n", mVgaMissing);
+  if (mVgaMissing == 0) {
+    return TRUE;
+  }
+  // Also after a failure, since part of them can be enabled then.
+  *Enabled = mVgaMissing;
+  Status = mVgaPci->Attributes (mVgaPci, EfiPciIoAttributeOperationEnable, mVgaMissing, NULL);
+  if (!EFI_ERROR (Status)) {
+    Status = mVgaPci->Attributes (mVgaPci, EfiPciIoAttributeOperationGet, 0, &Current);
+    if (!EFI_ERROR (Status) && ((mVgaMissing & ~Current) != 0)) {
+      Status = EFI_DEVICE_ERROR;
+    }
+  }
+  if (EFI_ERROR (Status)) {
+    PrintError (L"Cannot enable the VGA registers of the card (%r). There will be no 640x480 VGA mode.\n", Status);
+    RestoreVgaRoute (Enabled);
+    return FALSE;
+  }
+  return TRUE;
+}
 
 
 /** Keep the bytes that the handler will replace and make the video ROM
@@ -687,9 +888,9 @@ RestoreVideoRom (
 VOID
 EFIAPI
 PrintFuncNameMessage (
-  IN CONST  BOOLEAN   IsError,
-  IN CONST  CHAR8     *FuncName,
-  IN CONST  CHAR16    *FormatString,
+  IN        MESSAGE_KIND  Kind,
+  IN CONST  CHAR8         *FuncName,
+  IN CONST  CHAR16        *FormatString,
   ...
   )
 {
@@ -700,7 +901,8 @@ PrintFuncNameMessage (
   UINTN     AsciiBufferSize;
   EFI_STATUS Status;
 
-  if ((FuncName == NULL) || (FormatString == NULL) || !(IsError || mVerboseMode || mLogToFile)) {
+  if ((FuncName == NULL) || (FormatString == NULL) ||
+      ((Kind == MessageDebug) && !mVerboseMode && !mLogToFile)) {
     return;
   }
 
@@ -716,18 +918,24 @@ PrintFuncNameMessage (
   UnicodeVSPrint (Buffer, BufferSize, FormatString, Marker);
   VA_END (Marker);
 
-  if ((IsError || mVerboseMode) && (gST != NULL) && (gST->ConOut != NULL)) {
+  if (((Kind != MessageDebug) || mVerboseMode) && (gST != NULL) && (gST->ConOut != NULL)) {
     //
     // Switch to text mode if needed.
     //
     SwitchToText ();
 
     //
-    // Output using apropriate colors.
+    // Output using appropriate colors. The background is black in each case.
     //
     gST->ConOut->SetAttribute (gST->ConOut, EFI_DARKGRAY);
-    AsciiPrint ("%.10a ", FuncName);
-    gST->ConOut->SetAttribute (gST->ConOut, IsError ? EFI_YELLOW : EFI_LIGHTGRAY);
+    if (Kind == MessagePrompt) {
+      // Clears the display to the background and moves the cursor to the top
+      // left. EDK II's console fills every pixel, so a firmware logo goes too.
+      gST->ConOut->ClearScreen (gST->ConOut);
+    } else {
+      AsciiPrint ("%.10a ", FuncName);
+    }
+    gST->ConOut->SetAttribute (gST->ConOut, (Kind == MessageDebug) ? EFI_LIGHTGRAY : EFI_YELLOW);
     gST->ConOut->OutputString (gST->ConOut, Buffer);
 
     //
@@ -825,81 +1033,39 @@ LocateSelf (
 }
 
 
+/** Read UefiSeven.ini from the directory that UefiSeven is in. Without the
+    file every setting has its default. **/
 STATIC
-BOOLEAN
-IsEnabled (
-  IN VOID   *Ini,
-  IN CHAR8  *Key
-  )
-{
-  UINTN  Value;
-
-  return (BOOLEAN)(!EFI_ERROR (GetDecimalUintnFromDataFile (Ini, "config", Key, &Value)) && (Value == 1));
-}
-
-
-/** Read UefiSeven.ini from the directory that UefiSeven is in. **/
-STATIC
-BOOLEAN
+VOID
 ReadIniFile (
   IN  EFI_FILE_HANDLE  Volume,
   IN  CHAR16           *OwnPath,
-  OUT SETTINGS         *Settings
+  OUT SETTINGS         *Settings,
+  OUT INVALID_LINES    *Invalid
   )
 {
   EFI_STATUS  Status;
   CHAR16      *FilePath;
-  UINT8       *FileContents;
-  UINTN       FileBytes;
-  VOID        *Ini;
-  CHAR8       *Value;
+  CHAR8       *File;
+  UINTN       Length;
 
+  ReadSettings (NULL, 0, Settings, Invalid);
   Status = GetFilenameInSameDirectory (OwnPath, L"UefiSeven.ini", (VOID **)&FilePath);
-  if (EFI_ERROR (Status)) {
-    return FALSE;
+  if (!EFI_ERROR (Status)) {
+    Status = FileRead (Volume, FilePath, (VOID **)&File, &Length);
+    FreePool (FilePath);
   }
-  Status = FileRead (Volume, FilePath, (VOID **)&FileContents, &FileBytes);
-  FreePool (FilePath);
-  if (EFI_ERROR (Status)) {
-    return FALSE;
+  if (!EFI_ERROR (Status)) {
+    ReadSettings (File, Length, Settings, Invalid);
+    FreePool (File);
+  } else if (Status != EFI_NOT_FOUND) {
+    PrintError (L"Cannot read UefiSeven.ini (%r). Every setting has its default value.\n", Status);
   }
-
-  Ini = OpenIniFile (FileContents, FileBytes);
-  if (Ini != NULL) {
-    Settings->ForceFakeVesa      = IsEnabled (Ini, "force_fakevesa");
-    Status                       = GetStringFromDataFile (Ini, "config", "framebuffer_above_4g", &Value);
-    Settings->FramebufferAbove4g = ParseFramebufferAbove4g (EFI_ERROR (Status) ? NULL : Value);
-    mVerboseMode                 = IsEnabled (Ini, "verbose");
-    mLogToFile                   = IsEnabled (Ini, "logfile");
-    CloseIniFile (Ini);
-  }
-  FreePool (FileContents);
-  return (BOOLEAN)(Ini != NULL);
-}
-
-
-STATIC
-BOOLEAN
-HasMarkerFile (
-  IN EFI_FILE_HANDLE  Volume,
-  IN CHAR16           *OwnPath,
-  IN CHAR16           *Name
-  )
-{
-  CHAR16   *FilePath;
-  BOOLEAN  Exists;
-
-  if (EFI_ERROR (GetFilenameInSameDirectory (OwnPath, Name, (VOID **)&FilePath))) {
-    return FALSE;
-  }
-  Exists = FileExists (Volume, FilePath);
-  FreePool (FilePath);
-  return Exists;
 }
 
 
 /** Read the settings and prepare the log, so that every later message goes
-    where the user wants it. **/
+    where the user wants it. Mistakes in the settings come first. **/
 STATIC
 VOID
 ReadConfiguration (
@@ -911,19 +1077,14 @@ ReadConfiguration (
   EFI_STATUS     Status;
   CHAR16         *LogFilePath;
   EFI_INPUT_KEY  Key;
+  INVALID_LINES  Invalid;
 
-  // Without an ini file, old marker files next to UefiSeven count.
-  if (!ReadIniFile (Volume, OwnPath, Settings)) {
-    Settings->ForceFakeVesa      = HasMarkerFile (Volume, OwnPath, L"UefiSeven.force_fakevesa");
-    Settings->FramebufferAbove4g = FramebufferPrompt;
-    mVerboseMode                 = HasMarkerFile (Volume, OwnPath, L"UefiSeven.verbose");
-  }
-
-  if (mLogToFile) {
-    mLogToFile = FALSE;
+  ReadIniFile (Volume, OwnPath, Settings, &Invalid);
+  mVerboseMode = Settings->Verbose;
+  if (Settings->LogFile) {
     Status = GetFilenameInSameDirectory (OwnPath, L"UefiSeven.log", (VOID **)&LogFilePath);
     if (!EFI_ERROR (Status)) {
-      Status = OpenLogFile (Volume, LogFilePath, &mLogFileHandle);
+      Status = OpenEmptyFile (Volume, LogFilePath, &mLogFileHandle);
       FreePool (LogFilePath);
     }
     if (EFI_ERROR (Status)) {
@@ -937,6 +1098,11 @@ ReadConfiguration (
   if (!mVerboseMode) {
     Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
     mVerboseMode = (BOOLEAN)(!EFI_ERROR (Status) && (Key.UnicodeChar == L'v'));
+  }
+
+  if (Invalid.Count != 0) {
+    PrintPrompt (mInvalidLines, Invalid.Text);
+    AskToContinue ();
   }
 }
 
@@ -966,27 +1132,218 @@ PrintBanner (
 }
 
 
-/** Only install a handler if we own the IVT page. In particular, a forced
-    replacement must never release a firmware-owned allocation. **/
+/** Whether a page zero that is not ours may be read. Firmware that catches
+    null pointers leaves it unmapped, so that even a read is fatal. **/
 STATIC
 BOOLEAN
-NeedsHandler (
-  IN EFI_STATUS  PageZeroStatus,
-  IN BOOLEAN     Force
+IsPageZeroReadable (
+  VOID
+  )
+{
+  EFI_MEMORY_ATTRIBUTE_PROTOCOL  *Memory;
+  UINT64                         Attributes;
+
+  // Firmware without the protocol can have a CSM, whose handler must be
+  // found. Nothing else tells whether it has unmapped the page.
+  if (EFI_ERROR (gBS->LocateProtocol (&gEfiMemoryAttributeProtocolGuid, NULL, (VOID **)&Memory))) {
+    return TRUE;
+  }
+  // EDK II can also report unmapped memory by an error.
+  return !EFI_ERROR (Memory->GetMemoryAttributes (Memory, IVT_ADDRESS, EFI_PAGE_SIZE, &Attributes)) &&
+         ((Attributes & EFI_MEMORY_RP) == 0);
+}
+
+
+/** Whether there is an INT 10h handler already and it stays. **/
+STATIC
+BOOLEAN
+KeepExistingHandler (
+  IN EFI_STATUS      PageZeroStatus,
+  IN CONST SETTINGS  *Settings
   )
 {
   IVT_ENTRY  Entry;
 
-  Entry = *INT10H_VECTOR;
-  if ((!Force || EFI_ERROR (PageZeroStatus)) && HasVideoHandler (Entry)) {
-    PrintDebug (L"Preserving existing Int10h handler at %04x:%04x\n", Entry.Segment, Entry.Offset);
-    return FALSE;
+  // A replacement can only be forced on a page that is ours.
+  if (EFI_ERROR (PageZeroStatus) ? IsPageZeroReadable () : !Settings->ReplaceExistingHandler) {
+    Entry = *INT10H_VECTOR;
+    if (HasVideoHandler (Entry)) {
+      PrintDebug (L"Preserving existing Int10h handler at %04x:%04x\n", Entry.Segment, Entry.Offset);
+      return TRUE;
+    }
   }
-  if (EFI_ERROR (PageZeroStatus)) {
-    PrintError (L"Cannot claim IVT page (%r). Leaving video memory unchanged.\n", PageZeroStatus);
-    return FALSE;
+  return FALSE;
+}
+
+
+/** Whether the memory map lists page zero as free. The Windows boot manager
+    takes the lowest free page, and fails if the firmware then refuses it. **/
+STATIC
+BOOLEAN
+IsPageZeroListedAsFree (
+  VOID
+  )
+{
+  EFI_STATUS             Status;
+  EFI_MEMORY_DESCRIPTOR  *Map;
+  UINTN                  MapSize = 0;
+  UINTN                  MapKey;
+  UINTN                  DescriptorSize;
+  UINT32                 DescriptorVersion;
+  UINTN                  Offset;
+  EFI_MEMORY_DESCRIPTOR  *Range;
+  BOOLEAN                Free = FALSE;
+
+  Status = gBS->GetMemoryMap (&MapSize, NULL, &MapKey, &DescriptorSize, &DescriptorVersion);
+  if (Status != EFI_BUFFER_TOO_SMALL) {
+    return TRUE;
   }
-  return TRUE;
+  // The allocation itself can split a range.
+  MapSize += 2 * DescriptorSize;
+  Map      = AllocatePool (MapSize);
+  if (Map == NULL) {
+    return TRUE;
+  }
+  Status = gBS->GetMemoryMap (&MapSize, Map, &MapKey, &DescriptorSize, &DescriptorVersion);
+  for (Offset = 0; !EFI_ERROR (Status) && (Offset < MapSize); Offset += DescriptorSize) {
+    Range = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
+    if ((Range->PhysicalStart == IVT_ADDRESS) && (Range->Type == EfiConventionalMemory)) {
+      Free = TRUE;
+    }
+  }
+  FreePool (Map);
+  return (BOOLEAN)(Free || EFI_ERROR (Status));
+}
+
+
+/** Say in plain words why a file cannot be used. **/
+STATIC
+CONST CHAR16 *
+ExplainFileError (
+  IN EFI_STATUS  Status
+  )
+{
+  switch (Status) {
+    case EFI_NOT_FOUND:
+      return L"The file does not exist.";
+    case EFI_VOLUME_CORRUPTED:
+    case EFI_BAD_BUFFER_SIZE:
+      return L"The file is damaged or has a form that UefiSeven does not know.";
+    case EFI_ACCESS_DENIED:
+    case EFI_WRITE_PROTECTED:
+      return L"The file or its drive is write-protected.";
+    case EFI_VOLUME_FULL:
+      return L"The drive is full.";
+    default:
+      return L"The firmware cannot read or write the file.";
+  }
+}
+
+
+/** Say that the boot configuration is as it was before, and why. **/
+STATIC
+VOID
+ReportUnchanged (
+  IN CONST CHAR16  *Path,
+  IN EFI_STATUS    Status,
+  IN BOOLEAN       HasBackup
+  )
+{
+  PrintDebug (L"Nothing changed, '%s' failed (%r)\n", Path, Status);
+  PrintPrompt (mBootConfigurationProblem, Path, ExplainFileError (Status), HasBackup ? mOldBackup : L"");
+  AskToContinue ();
+}
+
+
+STATIC
+VOID
+ReportDamaged (
+  IN EFI_STATUS  Status
+  )
+{
+  PrintPrompt (mBootConfigurationDamaged, ExplainFileError (Status));
+  AskToContinue ();
+}
+
+
+/** Make sure that the boot configuration tells Windows to leave page zero
+    alone. Only the user can allow a change, here or in the settings. What goes
+    wrong is undone without asking. **/
+STATIC
+VOID
+PrepareBootConfiguration (
+  IN EFI_FILE_HANDLE  Volume,
+  IN CONST SETTINGS   *Settings
+  )
+{
+  EFI_STATUS          Status;
+  EFI_STATUS          RestoreStatus;
+  BOOT_CONFIGURATION  Configuration;
+
+  Status = RecoverBootConfiguration (Volume);
+  if (EFI_ERROR (Status)) {
+    ReportDamaged (Status);
+    return;
+  }
+
+  Status = ReadBootConfiguration (Volume, &Configuration);
+  if (EFI_ERROR (Status)) {
+    // A backup can only help if the file is not understood.
+    ReportUnchanged (BCD_PATH, Status, (Configuration.Changes.Count == 0) && HasBootConfigurationBackup (Volume));
+    goto Exit;
+  }
+  if (Configuration.Changes.Count == 0) {
+    PrintDebug (L"The boot configuration has avoidlowmemory already\n");
+    goto Exit;
+  }
+
+  if (!Settings->AllowBootConfigurationChange) {
+    PrintPrompt (mBootConfigurationChange);
+    if (!Ask (L'E')) {
+      PrintDebug (L"The user has not allowed the change of the boot configuration\n");
+      goto Exit;
+    }
+  }
+  Status = BackUpBootConfiguration (Volume, &Configuration);
+  if (EFI_ERROR (Status)) {
+    ReportUnchanged (BCD_BACKUP_PATH, Status, FALSE);
+    goto Exit;
+  }
+  Status = WriteBootConfiguration (Volume, &Configuration);
+  PrintDebug (L"Set avoidlowmemory in the boot configuration (%r)\n", Status);
+  if (EFI_ERROR (Status)) {
+    RestoreStatus = RestoreBootConfiguration (Volume, &Configuration);
+    PrintDebug (L"Restored the boot configuration (%r)\n", RestoreStatus);
+    if (EFI_ERROR (RestoreStatus)) {
+      ReportDamaged (RestoreStatus);
+    } else {
+      ReportUnchanged (BCD_PATH, Status, FALSE);
+    }
+  }
+
+Exit:
+  FreeBootConfiguration (&Configuration);
+}
+
+
+/** Prepare a start without page zero and so without a handler, if the user
+    wants that. **/
+STATIC
+VOID
+PrepareWithoutPageZero (
+  IN EFI_FILE_HANDLE  Volume,
+  IN CONST SETTINGS   *Settings
+  )
+{
+  if (!Settings->ContinueWithoutPageZero) {
+    PrintPrompt (mNoPageZero);
+    AskToContinue ();
+  }
+  if (IsPageZeroListedAsFree ()) {
+    PrepareBootConfiguration (Volume, Settings);
+  } else {
+    PrintDebug (L"Page zero is in use. Windows needs no boot configuration change.\n");
+  }
 }
 
 
@@ -994,12 +1351,12 @@ NeedsHandler (
 STATIC
 BOOLEAN
 PrepareDisplay (
-  VOID
+  IN OUT INSTALLATION  *State
   )
 {
   EFI_STATUS  Status;
 
-  Status = PrepareVbeDisplay ();
+  Status = PrepareVbeDisplay (&State->Display);
   if (EFI_ERROR (Status)) {
     PrintError (L"No usable GOP framebuffer (%r). Skipping the video shim.\n", Status);
     return FALSE;
@@ -1011,13 +1368,13 @@ PrepareDisplay (
 }
 
 
-/** Choose the place for the handler and the video plan, and copy the
-    handler there. Nothing leads to it yet. **/
+/** Choose the place for the handler, find out what it can do with the
+    display, and copy it there. Nothing leads to it yet. **/
 STATIC
 EFI_STATUS
 PlaceHandler (
-  IN     FRAMEBUFFER_ABOVE_4G  Choice,
-  IN OUT INSTALLATION          *State
+  IN     CONST SETTINGS  *Settings,
+  IN OUT INSTALLATION    *State
   )
 {
   EFI_STATUS            Status;
@@ -1039,19 +1396,21 @@ PlaceHandler (
   State->Vector.Segment = (UINT16)(Target >> 4);
   State->Vector.Offset  = VBE_ENTRY_OFFSET;
 
-  Status = PlanVideo (Choice, &mVideoPlan);
+  Status = PlanVideo (Settings, &mVideoFlags);
   if (!EFI_ERROR (Status)) {
-    Status = BuildVbeImage (Image, sizeof (Image), Target, mVideoPlan);
+    if (((mVideoFlags & VBE_RECORD_VGA) != 0) && !EnableVgaRoute (&State->VgaAttributes)) {
+      mVideoFlags &= (UINT8)~VBE_RECORD_VGA;
+    }
+    Status = BuildVbeImage (Image, sizeof (Image), Target);
   }
   if (EFI_ERROR (Status)) {
     // The surface changed after selection.
     PrintError (L"Cannot build VBE image (%r), leaving vector unchanged\n", Status);
     return Status;
   }
-  PrintDebug (L"Video plan: %s\n",
-    (mVideoPlan == VideoLinear) ? L"linear VBE mode" :
-    (mVideoPlan == VideoMode12h) ? L"framebuffer above 4 GiB, no VBE modes, VGA mode 12h armed" :
-    L"framebuffer above 4 GiB, no video modes");
+  PrintDebug (L"Video plan: %s, %s\n",
+    ((mVideoFlags & VBE_RECORD_MODE) != 0) ? L"linear VBE mode" : L"framebuffer above 4 GiB, no VBE modes",
+    ((mVideoFlags & VBE_RECORD_VGA) != 0) ? L"VGA mode 12h on request" : L"no VGA registers of its own");
 
   if (State->Page == 0) {
     Status = OpenVideoRom (&State->Rom);
@@ -1094,7 +1453,7 @@ ActivateHandler (
   State->OldVector       = *INT10H_VECTOR;
   State->PageZeroChanged = TRUE;
 
-  BuildVbeRecord (State->Record, mVideoPlan);
+  BuildVbeRecord (State->Record, mVideoFlags);
   // Firmware can leave anything in the BIOS data area, including 12h.
   *VIDEO_MODE = VIDEO_MODE_NONE;
   if (!WriteAndVerify (INT10H_VECTOR, &State->Vector, sizeof (State->Vector))) {
@@ -1127,7 +1486,7 @@ RollBack (
     State->ModeEvent = NULL;
   }
   // Do not leave a dangling vector, or take the handler away if the child
-  // installed another one.
+  // installed another one. The GOP mode that it describes stays as well.
   if (State->Active && (CompareMem (INT10H_VECTOR, &State->Vector, sizeof (State->Vector)) != 0)) {
     return;
   }
@@ -1139,10 +1498,13 @@ RollBack (
     State->PageZeroChanged = FALSE;
   }
   RestoreVideoRom (&State->Rom);
+  RestoreVgaRoute (&State->VgaAttributes);
   if (State->Page != 0) {
     gBS->FreePages (State->Page, 1);
     State->Page = 0;
   }
+  // Also if the child has selected another mode, since firmware goes on.
+  RestoreGopMode (&State->Display);
 }
 
 
@@ -1152,6 +1514,7 @@ EFI_STATUS
 LaunchBootManager (
   IN  EFI_HANDLE  Device,
   IN  CHAR16      *OwnPath,
+  IN  CHAR16      *LoadOptions OPTIONAL,
   OUT EFI_HANDLE  *Image
   )
 {
@@ -1176,13 +1539,15 @@ LaunchBootManager (
   if (!mVerboseMode) {
     Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
     if (!EFI_ERROR (Status) && (Key.ScanCode == SCAN_F8)) {
-      PrintError (L"F8 keypress detected, switching to text mode\n");
-      PrintError (L"Press Enter to continue and then immediately press F8 again\n");
+      PrintPrompt (
+        L"F8 keypress detected, switching to text mode\n"
+        L"Press Enter to continue and then immediately press F8 again\n"
+        );
       WaitForEnterAndStall (FALSE);
     }
   }
 
-  Status = Launch (Device, LaunchPath, mVerboseMode ? &WaitForEnterAndStall : NULL, Image);
+  Status = Launch (Device, LaunchPath, LoadOptions, mVerboseMode ? &WaitForEnterAndStall : NULL, Image);
   FreePool (LaunchPath);
   return Status;
 }
@@ -1212,15 +1577,17 @@ UefiMain (
   EFI_HANDLE            Device;
   EFI_FILE_HANDLE       Volume   = NULL;
   CHAR16                *OwnPath = NULL;
+  CHAR16                *LoadOptions = NULL;
   SETTINGS              Settings;
   INSTALLATION          State;
 
   //
+  // Windows reads the INT 10h vector and the BIOS data area after
+  // ExitBootServices, hence reserved memory.
   // Hold an acquired page zero through Launch even if video setup fails.
-  // On OVMF 2025.02, releasing it early can cause bootmgfw error 0xc000000d
-  // with an empty INT 10h vector. Never free a firmware-owned page.
+  // Nobody else can change the vector then. Never free a firmware-owned page.
   //
-  PageZeroStatus = gBS->AllocatePages (AllocateAddress, EfiBootServicesCode, 1, &PageZero);
+  PageZeroStatus = gBS->AllocatePages (AllocateAddress, EfiReservedMemoryType, 1, &PageZero);
   ZeroMem (&State, sizeof (State));
 
   Status = LocateSelf (ImageHandle, &Device, &Volume, &OwnPath);
@@ -1228,16 +1595,25 @@ UefiMain (
     ReadConfiguration (Volume, OwnPath, &Settings);
     PrintBanner ();
 
-    // Windows is started without a handler if there can be none.
-    if (NeedsHandler (PageZeroStatus, Settings.ForceFakeVesa) && PrepareDisplay ()) {
-      if (EFI_ERROR (PlaceHandler (Settings.FramebufferAbove4g, &State)) ||
-          EFI_ERROR (ActivateHandler (&State))) {
-        RollBack (&State);
-      }
+    if (KeepExistingHandler (PageZeroStatus, &Settings)) {
+      // Windows has what it needs.
+    } else if (EFI_ERROR (PageZeroStatus)) {
+      PrintDebug (L"Cannot allocate page zero (%r), installing no Int10h handler\n", PageZeroStatus);
+      PrepareWithoutPageZero (Volume, &Settings);
+      LoadOptions = mAvoidLowMemory;
+    } else if (!PrepareDisplay (&State) ||
+               EFI_ERROR (PlaceHandler (&Settings, &State)) ||
+               EFI_ERROR (ActivateHandler (&State))) {
+      // Windows is also started if the display does not allow a handler.
+      RollBack (&State);
     }
 
-    Status = LaunchBootManager (Device, OwnPath, &State.LoadedImage);
+    Status = LaunchBootManager (Device, OwnPath, LoadOptions, &State.LoadedImage);
     RollBack (&State);
+    if (EFI_ERROR (Status)) {
+      // Restoring the GOP mode has cleared the earlier message, if any.
+      PrintError (L"The original boot manager for '%s' failed (%r)\n", OwnPath, Status);
+    }
   }
 
   // A handler that is still active is found through page zero.
@@ -1253,5 +1629,7 @@ UefiMain (
   if (Volume != NULL) {
     Volume->Close (Volume);
   }
+  // The caller can be a UEFI shell, which does not expect a watchdog.
+  gBS->SetWatchdogTimer (0, 0, 0, NULL);
   return Status;
 }

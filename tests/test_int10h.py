@@ -55,15 +55,15 @@ def edid_block():
     return bytes(data)
 
 
-def record(mode=True, bgr=False, armed=False, width=1920, height=1080, scan_line=7696,
+def record(mode=True, bgr=False, vga=False, width=1920, height=1080, scan_line=7696,
            framebuffer=0xe1234000, memory=0x7f):
     data = struct.pack('<HHHIHB2x', width, height, scan_line, framebuffer, memory,
-                       mode | bgr << 1 | armed << 2)
+                       mode | bgr << 1 | vga << 2)
     return data + bytes([(RECORD_SUM - sum(data)) & 255])
 
 
-# Offers a mode and arms mode 12h, with no value in common with the default.
-DECOY = record(bgr=True, armed=True, width=640, height=480, scan_line=2560,
+# Offers a mode and the VGA registers, with no value in common with the default.
+DECOY = record(bgr=True, vga=True, width=640, height=480, scan_line=2560,
                framebuffer=0xc0000000, memory=0x13)
 
 
@@ -154,9 +154,9 @@ class Int10h(unittest.TestCase):
 
     def invoke(self, ax, bx=0x1234, cx=0x4567, *, expected, mode=None, copy=b'', debug=False,
                dx=0xabcd, es=0x3000, di=0x200, edid=None, base=ROM, valid=True,
-               armed=False, bgr=False, state=None, bios_mode=NO_MODE, after=None, uart=None):
+               vga=False, bgr=False, state=None, bios_mode=NO_MODE, after=None, uart=None):
         """Call the handler at base, which also decides where the record
-        is. valid, armed and bgr make the record, unless state gives its 16
+        is. valid, vga and bgr make the record, unless state gives its 16
         bytes. after is the expected video mode in the
         BIOS data area and defaults to the unchanged bios_mode. uart
         collects what a debug handler prints."""
@@ -165,10 +165,11 @@ class Int10h(unittest.TestCase):
         cpu.mem_write(0, b'\xa5' * 0x500)
         cpu.mem_write(BDA_VIDEO_MODE, bytes([bios_mode]))
         if state is None:
-            state = record(valid, bgr, armed)
+            state = record(valid, bgr, vga)
         self.assertEqual(len(state), 16)
-        # Ports may only be touched if an intact record arms mode 12h.
-        armed = sum(state) & 255 == RECORD_SUM and state[12] & 4 != 0
+        # Ports may only be touched if an intact record says that the card's
+        # VGA registers can be reached.
+        vga = sum(state) & 255 == RECORD_SUM and state[12] & 4 != 0
         image = assemble('-DDEBUG') if debug else self.image
         cpu.mem_write(base, image)
         # The image is the same whatever the display. Both blocks are
@@ -206,7 +207,7 @@ class Int10h(unittest.TestCase):
             # The only read resets the attribute controller's flip-flop,
             # immediately before its first index write.
             self.assertEqual((port, size), (0x3da, 1))
-            self.assertTrue(armed)
+            self.assertTrue(vga)
             self.assertNotIn(0x3c0, [port for port, _, _ in writes])
             writes.append('read 3da')
             return 0
@@ -251,25 +252,46 @@ class Int10h(unittest.TestCase):
         self.assertEqual(cpu.mem_read(base, len(image)), installed)
         low[BDA_VIDEO_MODE] = bios_mode if after is None else after
         self.assertEqual(cpu.mem_read(0, len(low)), low)
-        if not armed:
+        if not vga:
             self.assertEqual(writes, [])
         return writes
 
     def test_mode_12h_ports(self):
+        # Programmed on every request, with and without the linear mode.
         self.assertEqual(len(MODE_12H), 1 + 5 + 1 + 25 + 9 + 10 + 1)
         expected = MODE_12H[:-11] + ['read 3da'] + MODE_12H[-11:]
         for base in (ROM, 0x9d000):
-            for bios_mode in (NO_MODE, 0x03, 0x12):   # a repeated request programs again
-                with self.subTest(base=hex(base), bios_mode=bios_mode):
-                    self.assertEqual(self.invoke(0x12, base=base, expected=0x20, armed=True,
-                                                 bios_mode=bios_mode, after=0x12), expected)
+            for valid in (False, True):
+                for bios_mode in (NO_MODE, 0x03, 0x12):
+                    with self.subTest(base=hex(base), valid=valid, bios_mode=bios_mode):
+                        self.assertEqual(self.invoke(0x12, base=base, expected=0x20, vga=True, valid=valid,
+                                                     bios_mode=bios_mode, after=0x12), expected)
+
+    def test_windows_sequences(self):
+        # The calls of WinPE 3.1, each with what the previous ones have left
+        # in the BIOS data area. Only mode 12h touches the card.
+        start = [(0x4f00, {}), (0x4f01, {}), (0x4f02, {}), (0x4f03, 0x40f1), (0x4f01, {}), (0x0003, {}),
+                 (0x4f02, {}), (0x4f03, 0x40f1), (0x4f01, {})]
+        stop = [(0x0012, {}), (0x4f03, 0x12), (0x0003, {}), (0x4f03, 0x12), (0x0012, {})]
+        mode = NO_MODE
+        for ax, reported in start + stop:
+            switches = ax == 0x12
+            answer = {0x4f00: dict(expected=0x4f, copy=info_block(0x9d000)),
+                      0x4f01: dict(expected=0x4f, copy=mode_block(), cx=0x40f1),
+                      0x4f02: dict(expected=0x4f, bx=0x40f1), 0x4f03: dict(expected=0x4f, mode=reported),
+                      0x0003: dict(expected=0x30), 0x0012: dict(expected=0x20, after=0x12)}[ax]
+            writes = self.invoke(ax, base=0x9d000, vga=True, bios_mode=mode, **answer)
+            self.assertEqual([w for w in writes if w != 'read 3da'], MODE_12H if switches else [])
+            mode = 0x12 if switches else mode
+        # The linear mode cannot come back.
+        self.assertEqual(self.invoke(0x4f02, bx=0x40f1, base=0x9d000, vga=True, bios_mode=mode, expected=0x014f), [])
 
     def test_mode_12h_is_terminal(self):
         # Standard VGA registers cannot restore the firmware's linear mode,
         # so 4F02 must not claim it did. The BIOS data area tells.
         def call(ax, bios_mode, **args):
             for base in (ROM, 0x9d000):
-                self.assertEqual(self.invoke(ax, base=base, armed=True, bios_mode=bios_mode, **args), [])
+                self.assertEqual(self.invoke(ax, base=base, vga=True, bios_mode=bios_mode, **args), [])
         for bios_mode in (NO_MODE, 0x03, 0x13):
             call(0x4f03, bios_mode, expected=0x4f, mode=0x40f1)
         call(0x4f03, 0x12, expected=0x4f, mode=0x12)
@@ -279,7 +301,7 @@ class Int10h(unittest.TestCase):
         # The tables stay readable for a caller that only inspects them.
         call(0x4f01, 0x12, cx=0x40f1, expected=0x4f, copy=mode_block())
 
-    def test_mode_12h_not_armed(self):
+    def test_mode_12h_without_vga(self):
         # No port access, and the BIOS data area is neither written nor
         # believed, whatever the firmware has left there.
         for bios_mode in (NO_MODE, 0x12):
@@ -291,11 +313,11 @@ class Int10h(unittest.TestCase):
     def test_other_legacy_modes(self):
         # Text mode is acknowledged without programming. Unknown modes
         # return unchanged. Neither touches a port or the BIOS data area.
-        for armed in (False, True):
+        for vga in (False, True):
             for bios_mode in (NO_MODE, 0x12):
                 for ax, result in ((0x03, 0x30), (0x13, 0x13), (0x92, 0x92)):
-                    with self.subTest(armed=armed, bios_mode=bios_mode, ax=hex(ax)):
-                        self.assertEqual(self.invoke(ax, expected=result, base=0x9d000, armed=armed,
+                    with self.subTest(vga=vga, bios_mode=bios_mode, ax=hex(ax)):
+                        self.assertEqual(self.invoke(ax, expected=result, base=0x9d000, vga=vga,
                                                      bios_mode=bios_mode), [])
 
     def test_unsupported(self):
@@ -351,15 +373,15 @@ class Int10h(unittest.TestCase):
         self.assertEqual(self.invoke(0x12, valid=False, expected=0x20, base=0x9d000), [])
 
     def test_no_modes_with_mode_12h(self):
-        # Mode 12h is the only difference when it is armed.
-        self.invoke(0x4f00, valid=False, armed=True, base=0x9d000, expected=0x004f,
+        # With VGA registers, mode 12h is the only difference.
+        self.invoke(0x4f00, valid=False, vga=True, base=0x9d000, expected=0x004f,
                     copy=info_block(0x9d000, mode=False))
-        writes = self.invoke(0x12, expected=0x20, base=0x9d000, armed=True, after=0x12, valid=False)
+        writes = self.invoke(0x12, expected=0x20, base=0x9d000, vga=True, after=0x12, valid=False)
         self.assertEqual([w for w in writes if w != 'read 3da'], MODE_12H)
-        self.invoke(0x4f03, valid=False, armed=True, base=0x9d000, expected=0x014f)
-        self.invoke(0x4f03, valid=False, armed=True, bios_mode=0x12, base=0x9d000, expected=0x004f, mode=0x12)
+        self.invoke(0x4f03, valid=False, vga=True, base=0x9d000, expected=0x014f)
+        self.invoke(0x4f03, valid=False, vga=True, bios_mode=0x12, base=0x9d000, expected=0x004f, mode=0x12)
         for ax in (0x4f01, 0x4f02):
-            self.invoke(ax, bx=0x40f1, cx=0xf1, valid=False, armed=True, bios_mode=0x12, base=0x9d000,
+            self.invoke(ax, bx=0x40f1, cx=0xf1, valid=False, vga=True, bios_mode=0x12, base=0x9d000,
                         expected=0x014f)
 
     def test_relocated_handler(self):
@@ -406,10 +428,12 @@ class Int10h(unittest.TestCase):
                                 copy=info_block(base, memory=0xbbcc))
                     self.invoke(0x4f01, cx=0x40f1, base=base, state=state, expected=0x004f,
                                 copy=mode_block(bgr, **display))
-        self.assertEqual(record(bgr=True, armed=True, memory=0xbbcc, **display).hex(),
+        self.assertEqual(record(bgr=True, vga=True, memory=0xbbcc, **display).hex(),
                          '221144336655aa998877ccbb07000025')
         # The same bytes are built from a display in test_vbe.c.
         display['scan_line'] = 0x5564
+        self.assertEqual(record(bgr=True, vga=True, memory=0xbbcc, **display).hex(),
+                         '221144336455aa998877ccbb07000027')
         self.assertEqual(record(bgr=True, memory=0xbbcc, **display).hex(),
                          '221144336455aa998877ccbb0300002b')
 
@@ -423,16 +447,16 @@ class Int10h(unittest.TestCase):
                 self.invoke(0x4f01, cx=0x40f1, base=base, state=state, expected=0x014f)
                 self.invoke(0x4f02, bx=0x40f1, base=base, state=state, expected=0x014f)
                 self.invoke(0x4f03, base=base, state=state, expected=0x014f)
-                # Both flags at once are not built, but each still decides alone.
-                state = record(armed=True)
+                # Each flag decides alone.
+                state = record(vga=True)
                 self.invoke(0x4f01, cx=0x40f1, base=base, state=state, expected=0x004f, copy=mode_block())
                 writes = self.invoke(0x12, base=base, state=state, expected=0x20, after=0x12)
                 self.assertEqual([w for w in writes if w != 'read 3da'], MODE_12H)
 
     def test_damaged_record(self):
-        # A record that does not add up offers no mode and arms nothing,
-        # whatever its flags say. Sixteen equal bytes never add up.
-        intact = record(armed=True)
+        # A record that does not add up offers neither the mode nor the
+        # registers, whatever its flags say. Sixteen equal bytes never add up.
+        intact = record(vga=True)
         wrong_check = intact[:15] + bytes([intact[15] ^ 0x10])
         wrong_field = bytes([intact[0] ^ 1]) + intact[1:]
         for state in (wrong_check, wrong_field, bytes(16), b'\xa5' * 16, b'\xff' * 16):
@@ -443,7 +467,7 @@ class Int10h(unittest.TestCase):
                     self.invoke(0x4f01, cx=0x40f1, base=base, state=state, expected=0x014f)
                     self.invoke(0x4f02, bx=0x40f1, base=base, state=state, expected=0x014f)
                     self.invoke(0x4f03, base=base, state=state, expected=0x014f)
-                    # Not armed: no port, and 12h in the data area is not believed.
+                    # No port is touched, and 12h in the data area is not believed.
                     self.assertEqual(self.invoke(0x12, base=base, state=state, expected=0x20), [])
                     self.invoke(0x4f03, base=base, state=state, bios_mode=0x12, expected=0x014f)
         for value in range(256):

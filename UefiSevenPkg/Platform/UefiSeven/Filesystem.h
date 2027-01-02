@@ -49,12 +49,6 @@ GetFileInfo (
   IN  EFI_FILE_HANDLE    FileHandle
   );
 
-BOOLEAN
-FileExists (
-  IN  EFI_FILE_HANDLE   VolumeRoot,
-  IN  CHAR16            *FilePath
-  );
-
 EFI_STATUS
 ChangeExtension (
   IN  CHAR16  *FilePath,
@@ -81,15 +75,22 @@ EFI_STATUS
 Launch (
   IN  EFI_HANDLE  Device,
   IN  CHAR16      *FilePath,
+  IN  CHAR16      *LoadOptions OPTIONAL,
   IN  VOID        (*WaitForEnterCallback) (BOOLEAN),
   OUT EFI_HANDLE  *Image
   );
 
 EFI_STATUS
-OpenLogFile (
+SetFileSize (
+  IN EFI_FILE_HANDLE  File,
+  IN UINTN            Size
+  );
+
+EFI_STATUS
+OpenEmptyFile (
   IN  EFI_FILE_HANDLE   VolumeRoot,
   IN  CHAR16            *FilePath,
-  OUT EFI_FILE_HANDLE   *Log
+  OUT EFI_FILE_HANDLE   *EmptyFile
   );
 
 EFI_STATUS

@@ -23,8 +23,8 @@
   -----------------------------------------------------------------------------
 **/
 
-#define DEBUG_MESSAGE_LENGTH  1024
-
+// A full text screen of 80 by 25 characters fits.
+#define DEBUG_MESSAGE_LENGTH  2048
 
 
 /**
@@ -38,6 +38,19 @@
 
 /**
   -----------------------------------------------------------------------------
+  Type definitions.
+  -----------------------------------------------------------------------------
+**/
+
+typedef enum {
+  MessageDebug,   // for the log and verbose mode
+  MessageError,   // always on the screen
+  MessagePrompt   // likewise, but alone there and without the function name
+} MESSAGE_KIND;
+
+
+/**
+  -----------------------------------------------------------------------------
   Exported method signatures.
   -----------------------------------------------------------------------------
 **/
@@ -45,17 +58,20 @@
 VOID
 EFIAPI
 PrintFuncNameMessage (
-  IN CONST  BOOLEAN   IsError,
-  IN CONST  CHAR8     *FuncName,
-  IN CONST  CHAR16    *FormatString,
+  IN        MESSAGE_KIND  Kind,
+  IN CONST  CHAR8         *FuncName,
+  IN CONST  CHAR16        *FormatString,
   ...
   );
 
 #define PrintDebug(Format, ...) \
-  PrintFuncNameMessage (FALSE, __FUNCTION__, Format, ##__VA_ARGS__)
+  PrintFuncNameMessage (MessageDebug, __FUNCTION__, Format, ##__VA_ARGS__)
 
 #define PrintError(Format, ...) \
-  PrintFuncNameMessage (TRUE, __FUNCTION__, Format, ##__VA_ARGS__)
+  PrintFuncNameMessage (MessageError, __FUNCTION__, Format, ##__VA_ARGS__)
+
+#define PrintPrompt(Format, ...) \
+  PrintFuncNameMessage (MessagePrompt, __FUNCTION__, Format, ##__VA_ARGS__)
 
 
 #endif

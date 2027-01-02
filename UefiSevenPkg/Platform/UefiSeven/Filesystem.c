@@ -182,89 +182,66 @@ GetFilenameInSameDirectory (
 }
 
 
-/**
-  Checks whether a file located at a specified path exists on the
-  filesystem where the UefiSeven executable is located.
-
-  Any error messages will only be printed on the debug console
-  and only the error code returned to caller.
-
-  @param[in] FilePath     Pointer to a string representing a file
-                          path whose existence will be checked.
-
-  @retval TRUE            File exists at the specified location.
-  @retval FALSE           File does not exist or other problems
-                          were encountered during execution.
-
-**/
-BOOLEAN
-FileExists (
-  IN  EFI_FILE_HANDLE   VolumeRoot,
-  IN  CHAR16            *FilePath
+/** Cut a file off or extend it. Fails for a directory. **/
+EFI_STATUS
+SetFileSize (
+  IN EFI_FILE_HANDLE  File,
+  IN UINTN            Size
   )
 {
-  EFI_STATUS        Status;
-  EFI_FILE_HANDLE   RequestedFile;
+  EFI_FILE_INFO  *Info;
+  EFI_STATUS     Status = EFI_SUCCESS;
 
-  if ((VolumeRoot == NULL) || (FilePath == NULL)) {
-    return FALSE;
+  Info = GetFileInfo (File);
+  if (Info == NULL) {
+    return EFI_DEVICE_ERROR;
   }
-
-  // Try to open file for reading.
-  Status = VolumeRoot->Open (VolumeRoot, &RequestedFile, FilePath, EFI_FILE_MODE_READ, 0);
-  if (EFI_ERROR (Status)) {
-    PrintDebug (L"Unable to open file '%s' for reading (error: %r)\n", FilePath, Status);
-    return FALSE;
-  } else {
-    PrintDebug (L"Opened file '%s' for reading\n", FilePath);
-    RequestedFile->Close (RequestedFile);
-    return TRUE;
+  if ((Info->Attribute & EFI_FILE_DIRECTORY) != 0) {
+    Status = EFI_ACCESS_DENIED;
+  } else if (Info->FileSize != Size) {
+    Info->FileSize = Size;
+    // Zero leaves a time as it is. Firmware refuses an invalid one, even if it
+    // comes from the file itself.
+    ZeroMem (&Info->CreateTime, sizeof (Info->CreateTime));
+    ZeroMem (&Info->LastAccessTime, sizeof (Info->LastAccessTime));
+    ZeroMem (&Info->ModificationTime, sizeof (Info->ModificationTime));
+    Status = File->SetInfo (File, &gEfiFileInfoGuid, (UINTN)Info->Size, Info);
   }
+  FreePool (Info);
+  return Status;
 }
 
+
 /**
-  Open a fresh log. Truncate an existing regular file in place so failure
-  to reopen it cannot erase the previous log. Never delete a directory.
+  Open a new file for writing. Truncate an existing regular file in place so
+  failure to reopen it cannot erase it. Never delete a directory.
 **/
 EFI_STATUS
-OpenLogFile (
+OpenEmptyFile (
   IN  EFI_FILE_HANDLE   VolumeRoot,
   IN  CHAR16            *FilePath,
-  OUT EFI_FILE_HANDLE   *Log
+  OUT EFI_FILE_HANDLE   *EmptyFile
   )
 {
   EFI_FILE_HANDLE  File;
-  EFI_FILE_INFO    *Info;
   EFI_STATUS       Status;
 
-  if ((VolumeRoot == NULL) || (FilePath == NULL) || (Log == NULL)) {
+  if ((VolumeRoot == NULL) || (FilePath == NULL) || (EmptyFile == NULL)) {
     return EFI_INVALID_PARAMETER;
   }
 
-  *Log = NULL;
+  *EmptyFile = NULL;
   Status = VolumeRoot->Open (VolumeRoot, &File, FilePath,
                              EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
   if (EFI_ERROR (Status)) {
     return Status;
   }
 
-  Info = GetFileInfo (File);
-  if (Info == NULL) {
-    Status = EFI_DEVICE_ERROR;
-  } else {
-    if ((Info->Attribute & EFI_FILE_DIRECTORY) != 0) {
-      Status = EFI_ACCESS_DENIED;
-    } else if (Info->FileSize != 0) {
-      Info->FileSize = 0;
-      Status = File->SetInfo (File, &gEfiFileInfoGuid, (UINTN)Info->Size, Info);
-    }
-    FreePool (Info);
-  }
-
+  Status = SetFileSize (File, 0);
   if (EFI_ERROR (Status)) {
     File->Close (File);
   } else {
-    *Log = File;
+    *EmptyFile = File;
   }
   return Status;
 }
@@ -293,6 +270,10 @@ WriteLogEntry (
   return Log->Flush (Log);
 }
 
+
+// Every file that is read here is much smaller. The limit keeps a damaged
+// volume from using up the memory.
+#define FILE_READ_MAX_SIZE  SIZE_16MB
 
 /**
   Reads a file located at a specified path on the filesystem
@@ -353,7 +334,7 @@ FileRead (
     Status = EFI_UNSUPPORTED;
     goto Exit;
   }
-  if ((FileInfo->FileSize == 0) || (FileInfo->FileSize > MAX_UINTN) ||
+  if ((FileInfo->FileSize == 0) || (FileInfo->FileSize > FILE_READ_MAX_SIZE) ||
       ((FileInfo->Attribute & EFI_FILE_DIRECTORY) != 0)) {
     FreePool (FileInfo);
     Status = EFI_BAD_BUFFER_SIZE;
@@ -433,12 +414,14 @@ CheckBootMgrGuid (
 }
 
 
-/** Load and start the Windows boot manager. Image receives the handle of an
-    image that can still be loaded afterwards. The caller unloads it. **/
+/** Load and start the Windows boot manager. It changes LoadOptions in place.
+    Image receives the handle of an image that can still be loaded
+    afterwards. The caller unloads it. **/
 EFI_STATUS
 Launch (
   IN  EFI_HANDLE  Device,
   IN  CHAR16      *FilePath,
+  IN  CHAR16      *LoadOptions OPTIONAL,
   IN  VOID        (*WaitForEnterCallback) (BOOLEAN),
   OUT EFI_HANDLE  *Image
   )
@@ -480,6 +463,12 @@ Launch (
     return EFI_UNSUPPORTED;
   }
   PrintDebug (L"Found the Windows boot manager GUID\n");
+
+  if (LoadOptions != NULL) {
+    PrintDebug (L"Load options: %s\n", LoadOptions);
+    ImageInfo->LoadOptions     = LoadOptions;
+    ImageInfo->LoadOptionsSize = (UINT32)StrSize (LoadOptions);
+  }
 
   if (WaitForEnterCallback != NULL) {
     WaitForEnterCallback (TRUE);
