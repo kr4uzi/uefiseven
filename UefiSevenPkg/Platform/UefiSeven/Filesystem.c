@@ -96,19 +96,18 @@ ChangeExtension (
 
   *NewFilePath = NULL;
 
-  DotIndex = StrLen (FilePath) - 1;
-  while ((FilePath[DotIndex] != L'.') && (DotIndex != 0)) {
+  NewExtensionLen = StrLen (NewExtension);
+  DotIndex = StrLen (FilePath);
+  // Search just the last component. DotIndex includes the separating dot.
+  while ((DotIndex > 0) && (FilePath[DotIndex - 1] != L'.')) {
+    if (FilePath[DotIndex - 1] == L'\\') {
+      return EFI_INVALID_PARAMETER;
+    }
     DotIndex--;
   }
-
-  if (DotIndex == 0) {
+  if ((DotIndex < 2) || (FilePath[DotIndex - 2] == L'\\') || (NewExtensionLen == 0)) {
     return EFI_INVALID_PARAMETER;
   }
-
-  // Move index as we want to copy the '.' too.
-  DotIndex++;
-
-  NewExtensionLen = StrLen (NewExtension);
 
   // Allocate enough to hold the new extension and null terminator.
   *NewFilePath = (CHAR16 *)AllocateZeroPool ((DotIndex + NewExtensionLen + 1) * sizeof (CHAR16));
@@ -126,24 +125,18 @@ ChangeExtension (
 
 UINTN
 GetEndingSlashIndex (
-  IN  CHAR16    *CurrentFilePath,
-  IN  BOOLEAN   NoSlashPrefixed
+  IN  CHAR16  *CurrentFilePath
   )
 {
   UINTN   EndingSlashIndex;
 
-  if (CurrentFilePath == NULL) {
+  if ((CurrentFilePath == NULL) || (*CurrentFilePath == 0)) {
     return 0;
   }
 
   EndingSlashIndex = StrLen (CurrentFilePath) - 1;
   while ((CurrentFilePath[EndingSlashIndex] != L'\\') && (EndingSlashIndex != 0)) {
     EndingSlashIndex--;
-  }
-  if (NoSlashPrefixed) {
-    while ((CurrentFilePath[EndingSlashIndex] == L'\\') && (EndingSlashIndex != 0)) {
-      EndingSlashIndex--;
-    }
   }
 
   return EndingSlashIndex;
@@ -166,13 +159,14 @@ GetFilenameInSameDirectory (
 
   *NewFilePath = NULL;
 
-  EndingSlashIndex = GetEndingSlashIndex (CurrentFilePath, FALSE);
-
-  if ((EndingSlashIndex == 0) && (CurrentFilePath[EndingSlashIndex] != L'\\')) {
+  if ((*CurrentFilePath == 0) || (*NewFileName == 0)) {
     return EFI_INVALID_PARAMETER;
   }
-
-  EndingSlashIndex++;
+  EndingSlashIndex = GetEndingSlashIndex (CurrentFilePath);
+  // A loader path containing only a filename uses the volume root.
+  if (CurrentFilePath[EndingSlashIndex] == L'\\') {
+    EndingSlashIndex++;
+  }
 
   NewFileNameLen = StrLen (NewFileName);
 
@@ -188,136 +182,98 @@ GetFilenameInSameDirectory (
 }
 
 
-CHAR16 *
-GetBaseFilename (
-  IN  CHAR16  *CurrentFilePath
+/** Cut a file off or extend it. Fails for a directory. **/
+EFI_STATUS
+SetFileSize (
+  IN EFI_FILE_HANDLE  File,
+  IN UINTN            Size
   )
 {
-  INTN  EndingSlashIndex;
+  EFI_FILE_INFO  *Info;
+  EFI_STATUS     Status = EFI_SUCCESS;
 
-  if (CurrentFilePath == NULL) {
-    return NULL;
+  Info = GetFileInfo (File);
+  if (Info == NULL) {
+    return EFI_DEVICE_ERROR;
   }
-
-  EndingSlashIndex = GetEndingSlashIndex (CurrentFilePath, TRUE);
-
-  if (EndingSlashIndex < 0) {
-    return NULL;
+  if ((Info->Attribute & EFI_FILE_DIRECTORY) != 0) {
+    Status = EFI_ACCESS_DENIED;
+  } else if (Info->FileSize != Size) {
+    Info->FileSize = Size;
+    // Zero leaves a time as it is. Firmware refuses an invalid one, even if it
+    // comes from the file itself.
+    ZeroMem (&Info->CreateTime, sizeof (Info->CreateTime));
+    ZeroMem (&Info->LastAccessTime, sizeof (Info->LastAccessTime));
+    ZeroMem (&Info->ModificationTime, sizeof (Info->ModificationTime));
+    Status = File->SetInfo (File, &gEfiFileInfoGuid, (UINTN)Info->Size, Info);
   }
-
-  return &CurrentFilePath[EndingSlashIndex];
+  FreePool (Info);
+  return Status;
 }
 
 
 /**
-  Checks whether a file located at a specified path exists on the
-  filesystem where the UefiSeven executable is located.
-
-  Any error messages will only be printed on the debug console
-  and only the error code returned to caller.
-
-  @param[in] FilePath     Pointer to a string representing a file
-                          path whose existence will be checked.
-
-  @retval TRUE            File exists at the specified location.
-  @retval FALSE           File does not exist or other problems
-                          were encountered during execution.
-
+  Open a new file for writing. Truncate an existing regular file in place so
+  failure to reopen it cannot erase it. Never delete a directory.
 **/
-BOOLEAN
-FileExists (
-  IN  EFI_FILE_HANDLE   VolumeRoot,
-  IN  CHAR16            *FilePath
-  )
-{
-  EFI_STATUS        Status;
-  EFI_FILE_HANDLE   RequestedFile;
-
-  if ((VolumeRoot == NULL) || (FilePath == NULL)) {
-    return FALSE;
-  }
-
-  // Try to open file for reading.
-  Status = VolumeRoot->Open (VolumeRoot, &RequestedFile, FilePath, EFI_FILE_MODE_READ, 0);
-  if (EFI_ERROR (Status)) {
-    PrintDebug (L"Unable to open file '%s' for reading (error: %r)\n", FilePath, Status);
-    return FALSE;
-  } else {
-    PrintDebug (L"Opened file '%s' for reading\n", FilePath);
-    RequestedFile->Close (RequestedFile);
-    return TRUE;
-  }
-}
-
-BOOLEAN
-FileDelete (
-  IN  EFI_FILE_HANDLE   VolumeRoot,
-  IN  CHAR16            *FilePath
-  )
-{
-  EFI_STATUS        Status;
-  EFI_FILE_HANDLE   RequestedFile;
-  EFI_FILE_INFO     *FileInfo;
-
-  if ((VolumeRoot == NULL) || (FilePath == NULL)) {
-    return FALSE;
-  }
-
-  // Try to open file for deletion.
-  Status = VolumeRoot->Open (VolumeRoot, &RequestedFile, FilePath, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
-  if (EFI_ERROR (Status)) {
-    PrintDebug (L"Unable to open file '%s' for deletion (error: %r)\n", FilePath, Status);
-    return FALSE;
-  } else {
-    PrintDebug (L"Opened file '%s' for deletion\n", FilePath);
-    FileInfo = GetFileInfo (RequestedFile);
-    if (FileInfo != NULL) {
-      // Delete if its not directory.
-      if ((FileInfo->Attribute & EFI_FILE_DIRECTORY) == 0) {
-        RequestedFile->Delete (RequestedFile);
-      }
-      FreePool (FileInfo);
-    }
-    return TRUE;
-  }
-}
-
-BOOLEAN
-FileWrite (
+EFI_STATUS
+OpenEmptyFile (
   IN  EFI_FILE_HANDLE   VolumeRoot,
   IN  CHAR16            *FilePath,
-  IN  UINT8             *Buffer,
-  IN  UINTN             BufferSize
+  OUT EFI_FILE_HANDLE   *EmptyFile
   )
 {
-  EFI_STATUS        Status;
-  EFI_FILE_HANDLE   RequestedFile;
-  EFI_FILE_INFO     *FileInfo;
+  EFI_FILE_HANDLE  File;
+  EFI_STATUS       Status;
 
-  if ((VolumeRoot == NULL) || (FilePath == NULL) || (Buffer == NULL) || (BufferSize == 0)) {
-    return FALSE;
+  if ((VolumeRoot == NULL) || (FilePath == NULL) || (EmptyFile == NULL)) {
+    return EFI_INVALID_PARAMETER;
   }
 
-  // Try to open file for writing.
-  Status = VolumeRoot->Open (VolumeRoot, &RequestedFile, FilePath, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
+  *EmptyFile = NULL;
+  Status = VolumeRoot->Open (VolumeRoot, &File, FilePath,
+                             EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
   if (EFI_ERROR (Status)) {
-    PrintDebug (L"Unable to open file '%s' for writing (error: %r)\n", FilePath, Status);
-    return FALSE;
-  } else {
-    PrintDebug (L"Opened file '%s' for writing\n", FilePath);
-    FileInfo = GetFileInfo (RequestedFile);
-    if (FileInfo != NULL) {
-      // Write if its not directory.
-      if ((FileInfo->Attribute & EFI_FILE_DIRECTORY) == 0) {
-        RequestedFile->Write (RequestedFile, &BufferSize, Buffer);
-        RequestedFile->Close (RequestedFile);
-      }
-      FreePool (FileInfo);
-    }
-    return TRUE;
+    return Status;
   }
+
+  Status = SetFileSize (File, 0);
+  if (EFI_ERROR (Status)) {
+    File->Close (File);
+  } else {
+    *EmptyFile = File;
+  }
+  return Status;
 }
 
+
+/** The only writer owns the handle and advances sequentially. **/
+EFI_STATUS
+WriteLogEntry (
+  IN EFI_FILE_HANDLE  Log,
+  IN CHAR8            *Message
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Expected;
+  UINTN       Written;
+
+  Expected = AsciiStrLen (Message);
+  Written = Expected;
+  Status = Log->Write (Log, &Written, Message);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if (Written != Expected) {
+    return EFI_DEVICE_ERROR;
+  }
+  return Log->Flush (Log);
+}
+
+
+// Every file that is read here is much smaller. The limit keeps a damaged
+// volume from using up the memory.
+#define FILE_READ_MAX_SIZE  SIZE_16MB
 
 /**
   Reads a file located at a specified path on the filesystem
@@ -361,6 +317,8 @@ FileRead (
     return EFI_INVALID_PARAMETER;
   }
 
+  *FileContents = NULL;
+  *FileBytes = 0;
   // Try to open file for reading.
   Status = VolumeRoot->Open (VolumeRoot, &File, FilePath, EFI_FILE_MODE_READ, 0);
   if (EFI_ERROR (Status)) {
@@ -376,7 +334,13 @@ FileRead (
     Status = EFI_UNSUPPORTED;
     goto Exit;
   }
-  Size = FileInfo->FileSize;
+  if ((FileInfo->FileSize == 0) || (FileInfo->FileSize > FILE_READ_MAX_SIZE) ||
+      ((FileInfo->Attribute & EFI_FILE_DIRECTORY) != 0)) {
+    FreePool (FileInfo);
+    Status = EFI_BAD_BUFFER_SIZE;
+    goto Exit;
+  }
+  Size = (UINTN)FileInfo->FileSize;
   FreePool (FileInfo);
 
   // Allocate a buffer...
@@ -390,13 +354,16 @@ FileRead (
   }
 
   // ... and read the entire file into it.
-  Status = File->Read (File, &Size, *FileContents);
+  *FileBytes = Size;
+  Status = File->Read (File, FileBytes, *FileContents);
+  if (!EFI_ERROR (Status) && (*FileBytes != Size)) {
+    Status = EFI_END_OF_FILE;
+  }
   if (EFI_ERROR (Status)) {
     PrintDebug (L"Unable to read file contents (error: %r)\n", Status);
     goto Exit;
   } else {
     PrintDebug (L"Read file contents success\n");
-    *FileBytes = Size;
   }
 
   Exit:
@@ -405,6 +372,7 @@ FileRead (
   if (EFI_ERROR (Status) && (*FileContents != NULL)) {
     FreePool (*FileContents);
     *FileContents = NULL;
+    *FileBytes = 0;
   }
   if (File != NULL) {
     File->Close (File);
@@ -421,7 +389,7 @@ CheckBootMgrGuid (
   )
 {
   EFI_STATUS  Status;
-  UINT8       *Address;
+  UINTN       Offset;
 
   //
   // EfiGuard: Check for the BCD Bootmgr GUID, { 9DEA862C-5CDD-4E70-ACC1-F32B344D4795 },
@@ -430,16 +398,12 @@ CheckBootMgrGuid (
 
   Status = EFI_UNSUPPORTED;
 
-  if ((ImageBase == NULL) || (ImageSize == 0)) {
+  if ((ImageBase == NULL) || (ImageSize < sizeof (EFI_GUID))) {
     return Status;
   }
 
-  for (Address = ImageBase;
-    Address < ImageBase + ImageSize - sizeof (EFI_GUID);
-    Address += sizeof (VOID *)
-    )
-  {
-    if (CompareGuid ((CONST EFI_GUID *)Address, &gBcdWindowsBootmgrGuid)) {
+  for (Offset = 0; Offset <= ImageSize - sizeof (EFI_GUID); Offset += sizeof (VOID *)) {
+    if (CompareGuid ((CONST EFI_GUID *)(ImageBase + Offset), &gBcdWindowsBootmgrGuid)) {
       PrintDebug (L"Found %g\n", &gBcdWindowsBootmgrGuid);
       Status = EFI_SUCCESS;
       break;
@@ -450,52 +414,60 @@ CheckBootMgrGuid (
 }
 
 
+/** Load and start the Windows boot manager. It changes LoadOptions in place.
+    Image receives the handle of an image that can still be loaded
+    afterwards. The caller unloads it. **/
 EFI_STATUS
 Launch (
-  IN  CHAR16  *FilePath,
-  IN  VOID    (*WaitForEnterCallback) (BOOLEAN)
+  IN  EFI_HANDLE  Device,
+  IN  CHAR16      *FilePath,
+  IN  CHAR16      *LoadOptions OPTIONAL,
+  IN  VOID        (*WaitForEnterCallback) (BOOLEAN),
+  OUT EFI_HANDLE  *Image
   )
 {
   EFI_STATUS                  Status;
   EFI_DEVICE_PATH_PROTOCOL    *FilePathOnDevice;
-  EFI_HANDLE                  FileImageHandle;
-  EFI_LOADED_IMAGE_PROTOCOL   *FileImageInfo;
-  CHAR16                      *FilePathOnDeviceText;
-
-  if ((FilePath == NULL) || (mUefiSevenImageInfo == NULL) || (mUefiSevenImage == NULL)) {
-    return EFI_INVALID_PARAMETER;
-  }
+  EFI_LOADED_IMAGE_PROTOCOL   *ImageInfo;
 
   //
   // Try to load the image first.
   //
-  FilePathOnDevice      = FileDevicePath (mUefiSevenImageInfo->DeviceHandle, FilePath);
-  FilePathOnDeviceText  = ConvertDevicePathToText (FilePathOnDevice, TRUE, FALSE);
-  Status = gBS->LoadImage (TRUE, mUefiSevenImage, FilePathOnDevice, NULL, 0, &FileImageHandle);
+  *Image = NULL;
+  FilePathOnDevice = FileDevicePath (Device, FilePath);
+  if (FilePathOnDevice == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+  Status = gBS->LoadImage (TRUE, gImageHandle, FilePathOnDevice, NULL, 0, Image);
+  FreePool (FilePathOnDevice);
   if (EFI_ERROR (Status)) {
-    PrintError (L"Unable to load '%s' (error: %r)\n", FilePathOnDeviceText, Status);
-  } else {
-    PrintDebug (L"Loaded '%s'\n", FilePathOnDeviceText);
-    PrintDebug (L"Addresss behind FileImageHandle=%x\n", FileImageHandle);
+    // Only a policy rejection still returns an allocated, non-startable image.
+    if (Status != EFI_SECURITY_VIOLATION) {
+      *Image = NULL;
+    }
+    PrintError (L"Unable to load '%s' (error: %r)\n", FilePath, Status);
+    return Status;
   }
-  if (FilePathOnDeviceText != NULL) {
-    FreePool (FilePathOnDeviceText);
-  }
+  PrintDebug (L"Loaded '%s'\n", FilePath);
 
   //
-  // Make sure this is a valid EFI loader and fill in the options.
+  // Make sure this is a valid EFI loader.
   //
-  Status = gBS->HandleProtocol (FileImageHandle, &gEfiLoadedImageProtocolGuid, (VOID *)&FileImageInfo);
-  if (EFI_ERROR (Status)
-    || (FileImageInfo->ImageCodeType != EfiLoaderCode)
-    || EFI_ERROR (CheckBootMgrGuid ((UINT8 *)FileImageInfo->ImageBase, FileImageInfo->ImageSize))
-    )
-  {
-    PrintError (L"File does not match an EFI loader signature\n");
-    gBS->UnloadImage (FileImageHandle);
+  Status = gBS->HandleProtocol (*Image, &gEfiLoadedImageProtocolGuid, (VOID **)&ImageInfo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if ((ImageInfo->ImageCodeType != EfiLoaderCode) || (ImageInfo->ImageSize > MAX_UINTN) ||
+      EFI_ERROR (CheckBootMgrGuid ((UINT8 *)ImageInfo->ImageBase, (UINTN)ImageInfo->ImageSize))) {
+    PrintError (L"Expected a Windows boot manager image\n");
     return EFI_UNSUPPORTED;
-  } else {
-    PrintDebug (L"File matches an EFI loader signature\n");
+  }
+  PrintDebug (L"Found the Windows boot manager GUID\n");
+
+  if (LoadOptions != NULL) {
+    PrintDebug (L"Load options: %s\n", LoadOptions);
+    ImageInfo->LoadOptions     = LoadOptions;
+    ImageInfo->LoadOptionsSize = (UINT32)StrSize (LoadOptions);
   }
 
   if (WaitForEnterCallback != NULL) {
@@ -505,9 +477,13 @@ Launch (
   //
   // Launch!
   //
-  Status = gBS->StartImage (FileImageHandle, NULL, NULL);
+  Status = gBS->StartImage (*Image, NULL, NULL);
   if (EFI_ERROR (Status)) {
+    // Firmware can refuse to start an image, which then stays loaded.
     PrintError (L"Unable to start image (error: %r)\n", Status);
+  } else {
+    // Firmware has unloaded the application when it returned.
+    *Image = NULL;
   }
 
   return Status;

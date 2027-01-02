@@ -19,7 +19,10 @@
 
 set -e -u
 
-STEM=$(dirname -- "$0")/$(basename -- "$0" .sh)
+SOURCE=$(dirname -- "$0")/$(basename -- "$0" .sh)
+# Work beside the destination so the final rename is atomic.
+WORK=$(mktemp -d "$SOURCE.tmp.XXXXXX")
+STEM="$WORK/handler"
 
 #
 # Install exit handler -- remove temporary files.
@@ -27,14 +30,15 @@ STEM=$(dirname -- "$0")/$(basename -- "$0" .sh)
 exit_handler()
 {
   rm -f -- "$STEM".bin "$STEM".disasm "$STEM".offsets "$STEM".insns \
-      "$STEM".bytes
+      "$STEM".bytes "$STEM".txt "$STEM".h
+  rmdir -- "$WORK"
 }
 trap exit_handler EXIT
 
 #
 # Assemble the source file.
 #
-nasm -o "$STEM".bin "$STEM".asm
+nasm -o "$STEM".bin "$SOURCE".asm
 
 #
 # Disassemble it, in order to get a binary dump associated with the source.
@@ -64,7 +68,7 @@ cut -c 29- -- "$STEM".disasm \
 # middle column of the input disassembly, then process pairs of nibbles.
 #
 cut -c 11-28 -- "$STEM".disasm \
-| sed -e 's, \+$,,' -e 's/\(..\)/ 0x\1,/g' >"$STEM".bytes
+| sed -e 's, *$,,' -e 's/\(..\)/ 0x\1,/g' >"$STEM".bytes
 
 #
 # Write the output file, recombining the columns. The output should have CRLF
@@ -82,5 +86,6 @@ cut -c 11-28 -- "$STEM".disasm \
   paste -d ' ' -- "$STEM".offsets "$STEM".insns "$STEM".bytes
   printf '};\n'
   printf '#endif\n'
-} \
-| todos >"$STEM".h
+} >"$STEM".txt
+awk '{ printf "%s\r\n", $0 }' "$STEM".txt >"$STEM".h
+mv -f -- "$STEM".h "$SOURCE".h

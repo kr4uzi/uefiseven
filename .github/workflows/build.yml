@@ -1,0 +1,47 @@
+name: Build UefiSeven
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [X64, IA32]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          path: uefiseven
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: tianocore/edk2
+          ref: 7b4a99be8a39c12d3a7fc4b8db9f0eab4ac688d5 # edk2-stable202108
+          persist-credentials: false
+          path: edk2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib nasm uuid-dev
+      - name: Build and check the EFI application
+        run: bash uefiseven/build_uefiseven.sh edk2 ${{ matrix.arch }}
+      - name: Test loader errors, file handling and logging under sanitizers
+        if: matrix.arch == 'X64'
+        run: bash uefiseven/tests/test_efi.sh edk2
+      - name: Boot the X64 application in OVMF and check the missing-loader log
+        if: matrix.arch == 'X64'
+        run: |
+          sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86
+          image=edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi
+          result=0
+          for machine in q35 pc; do
+            echo "Testing $machine"
+            bash uefiseven/tests/smoke_ovmf.sh "$image" "$machine" || result=1
+          done
+          exit "$result"

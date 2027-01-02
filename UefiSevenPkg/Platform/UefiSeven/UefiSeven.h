@@ -25,24 +25,22 @@
 
 #include <Uefi.h>
 
-#include <Guid/FileInfo.h>
-
 #include <IndustryStandard/LegacyVgaBios.h>
 
 #include <Protocol/LegacyRegion.h>
 #include <Protocol/LegacyRegion2.h>
 #include <Protocol/LoadedImage.h>
-#include <Protocol/SimpleTextInEx.h>
 
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
-#include <Library/IniParsingLib.h>
+#include <Library/CacheMaintenanceLib.h>
 #include <Library/MemoryAllocationLib.h>
-#include <Library/MtrrLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiApplicationEntryPoint.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
+
+#include "Settings.h"
 
 
 /**
@@ -56,7 +54,28 @@ typedef struct {
   UINT16  Offset;
   UINT16  Segment;
 } IVT_ENTRY;
+
+// What the INT 10h handler is told about the display. It reads these 16
+// bytes through the far pointer in its image on every call. The layout is
+// shared with Int10hHandler.asm. Unused bytes are zero.
+typedef struct {
+  UINT16  Width;
+  UINT16  Height;
+  UINT16  BytesPerScanLine;
+  UINT32  LfbAddress;
+  UINT16  VideoMem64K;
+  UINT8   Flags;
+  UINT8   Reserved[2];
+  UINT8   Check;        // brings the sum of all bytes to VBE_RECORD_SUM
+} VBE_RECORD;
 #pragma pack()
+
+#define VBE_RECORD_MODE  BIT0   // the linear mode is offered
+#define VBE_RECORD_BGR   BIT1   // blue is the lowest byte of a pixel
+#define VBE_RECORD_VGA   BIT2   // the card's VGA registers can be reached
+
+// Not a multiple of 16, so 16 equal bytes never pass for a record.
+#define VBE_RECORD_SUM  0x5A
 
 typedef enum {
   LOCK,
@@ -71,11 +90,6 @@ typedef enum {
 **/
 
 BOOLEAN
-ShowAnimatedLogo (
-  VOID
-  );
-
-BOOLEAN
 CanWriteAtAddress (
   IN  EFI_PHYSICAL_ADDRESS    Address
   );
@@ -87,15 +101,40 @@ EnsureMemoryLock (
   IN  MEMORY_LOCK_OPERATION   Operation
   );
 
-BOOLEAN
-IsInt10hHandlerDefined (
-  VOID
+// Fixed places in the handler image, shared with Int10hHandler.asm.
+#define VBE_RECORD_OFFSET          0x200   // the VBE_RECORD, unused in the video ROM area
+#define VBE_RECORD_POINTER_OFFSET  0x210   // far pointer to the VBE_RECORD in use
+#define VBE_ENTRY_OFFSET           0x214
+
+EFI_STATUS
+PlanVideo (
+  IN  CONST SETTINGS  *Settings,
+  OUT UINT8           *Flags
   );
 
 EFI_STATUS
-ShimVesaInformation (
-  IN  EFI_PHYSICAL_ADDRESS    StartAddress,
-  OUT EFI_PHYSICAL_ADDRESS    *EndAddress
+ReserveHandlerPage (
+  OUT EFI_PHYSICAL_ADDRESS  *Page
+  );
+
+EFI_STATUS
+BuildVbeImage (
+  OUT UINT8                 *Image,
+  IN  UINTN                 Capacity,
+  IN  EFI_PHYSICAL_ADDRESS  Target
+  );
+
+VOID
+BuildVbeRecord (
+  OUT VBE_RECORD  *Destination,
+  IN  UINT8       Flags
+  );
+
+VOID
+EFIAPI
+RefreshVbeRecord (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
   );
 
 VOID
@@ -120,7 +159,6 @@ STATIC CONST  CHAR8                 PRODUCT_REVISION[]  = "OVMF Int10h (fake)";
 STATIC CONST  EFI_PHYSICAL_ADDRESS  VGA_ROM_ADDRESS     = 0xC0000;
 STATIC CONST  EFI_PHYSICAL_ADDRESS  IVT_ADDRESS         = 0x00000;
 STATIC CONST  UINTN                 VGA_ROM_SIZE        = 0x10000;
-STATIC CONST  UINTN                 FIXED_MTRR_SIZE     = 0x20000;
 
 
 #endif

@@ -35,9 +35,7 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/DevicePathLib.h>
 #include <Library/MemoryAllocationLib.h>
-#include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
-#include <Library/UefiLib.h>
 
 
 /**
@@ -49,12 +47,6 @@
 EFI_FILE_INFO *
 GetFileInfo (
   IN  EFI_FILE_HANDLE    FileHandle
-  );
-
-BOOLEAN
-FileExists (
-  IN  EFI_FILE_HANDLE   VolumeRoot,
-  IN  CHAR16            *FilePath
   );
 
 EFI_STATUS
@@ -71,11 +63,6 @@ GetFilenameInSameDirectory (
   OUT VOID    **NewFilePath
   );
 
-CHAR16 *
-GetBaseFilename (
-  IN  CHAR16  *CurrentFilePath
-  );
-
 EFI_STATUS
 FileRead (
   IN  EFI_FILE_HANDLE   VolumeRoot,
@@ -86,33 +73,31 @@ FileRead (
 
 EFI_STATUS
 Launch (
-  IN  CHAR16  *FilePath,
-  IN  VOID    (*WaitForEnterCallback) (BOOLEAN)
+  IN  EFI_HANDLE  Device,
+  IN  CHAR16      *FilePath,
+  IN  CHAR16      *LoadOptions OPTIONAL,
+  IN  VOID        (*WaitForEnterCallback) (BOOLEAN),
+  OUT EFI_HANDLE  *Image
   );
 
-BOOLEAN
-FileDelete (
-  IN  EFI_FILE_HANDLE   VolumeRoot,
-  IN  CHAR16            *FilePath
+EFI_STATUS
+SetFileSize (
+  IN EFI_FILE_HANDLE  File,
+  IN UINTN            Size
   );
 
-BOOLEAN
-FileWrite (
+EFI_STATUS
+OpenEmptyFile (
   IN  EFI_FILE_HANDLE   VolumeRoot,
   IN  CHAR16            *FilePath,
-  IN  UINT8             *Buffer,
-  IN  UINTN             BufferSize
+  OUT EFI_FILE_HANDLE   *EmptyFile
   );
 
-
-/**
-  -----------------------------------------------------------------------------
-  Imported global variables.
-  -----------------------------------------------------------------------------
-**/
-
-extern  EFI_HANDLE                  mUefiSevenImage;
-extern  EFI_LOADED_IMAGE_PROTOCOL   *mUefiSevenImageInfo;
+EFI_STATUS
+WriteLogEntry (
+  IN EFI_FILE_HANDLE  Log,
+  IN CHAR8            *Message
+  );
 
 
 #endif

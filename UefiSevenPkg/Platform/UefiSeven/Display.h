@@ -26,42 +26,21 @@
 #include <Uefi.h>
 
 #include <Protocol/GraphicsOutput.h>
-#include <Protocol/LoadedImage.h>
-#include <Protocol/UgaDraw.h>
 #include <Protocol/ConsoleControl.h>
 
 #include <Library/BaseMemoryLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
-#include <Library/UefiLib.h>
 
 
 /**
   -----------------------------------------------------------------------------
-  Type definitions and enums.
+  Type definitions.
   -----------------------------------------------------------------------------
 **/
 
 typedef struct {
-  UINTN           Width;
-  UINTN           Height;
-  EFI_UGA_PIXEL   *PixelData;
-} IMAGE;
-
-typedef enum {
-  NONE,
-  GOP,
-  UGA
-} GRAPHICS_PROTOCOL;
-
-typedef struct {
-  BOOLEAN                       Initialized;
-  BOOLEAN                       AdapterFound;
-
-  GRAPHICS_PROTOCOL             Protocol;
-  EFI_UGA_DRAW_PROTOCOL         *UGA;
   EFI_GRAPHICS_OUTPUT_PROTOCOL  *GOP;
-
   UINT32                        HorizontalResolution;
   UINT32                        VerticalResolution;
   EFI_GRAPHICS_PIXEL_FORMAT     PixelFormat;
@@ -70,27 +49,12 @@ typedef struct {
   UINTN                         FrameBufferSize;
 } DISPLAY_INFO;
 
-#pragma pack(1)
+// An output whose GOP mode was changed, and the mode it had before. No
+// output means unchanged.
 typedef struct {
-  // File header
-  CHAR8     Signature[2];
-  UINT32    FileSizeBytes;
-  UINT16    Reserved[2];
-  UINT32    PixelDataOffset;
-  // DIB header
-  UINT32    DibHeaderSize;
-  UINT32    Width;
-  UINT32    Height;
-  UINT16    Planes;           // expect '1'
-  UINT16    BitPerPixel;      // expect '24' for 24bpp
-  UINT32    CompressionType;  // expect '0' for no compression
-  UINT32    ImageSize;        // size of the raw bitmap data
-  UINT32    XPixelsPerMeter;
-  UINT32    YPixelsPerMeter;
-  UINT32    NumberOfColors;
-  UINT32    ImportantColors;  // ignored
-} BMP_HEADER;
-#pragma pack()
+  EFI_HANDLE  Output;
+  UINT32      Mode;
+} GOP_BACKUP;
 
 
 /**
@@ -105,13 +69,8 @@ PrintVideoInfo (
   );
 
 VOID
-ClearScreen (
-  VOID
-  );
-
-VOID
 SwitchToText (
-  IN  BOOLEAN   Force
+  VOID
   );
 
 EFI_STATUS
@@ -120,64 +79,42 @@ SwitchVideoMode (
   IN UINTN  Height
   );
 
+BOOLEAN
+ReadGopMode (
+  IN EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop
+  );
+
+BOOLEAN
+GopFrameFits (
+  IN UINT64  LastAddress
+  );
+
+BOOLEAN
+CanDescribeVbeMode (
+  VOID
+  );
+
+#define EDID_BLOCK_SIZE  128
+
+VOID
+CopyVbeEdid (
+  OUT UINT8  *Block
+  );
+
+VOID
+RestoreGopMode (
+  IN OUT GOP_BACKUP  *Backup
+  );
+
 EFI_STATUS
-ForceVideoModeHack (
-  IN UINTN  Width,
-  IN UINTN  Height
+PrepareVbeDisplay (
+  OUT GOP_BACKUP  *Backup
   );
 
 BOOLEAN
 MatchCurrentResolution (
   IN UINTN  Width,
   IN UINTN  Height
-  );
-
-VOID
-SwitchToGraphics (
-  IN  BOOLEAN   Force
-  );
-
-VOID DestroyImage (
-  IN  IMAGE   *Image
-  );
-
-IMAGE *
-CreateImage (
-  IN  UINTN   Width,
-  IN  UINTN   Height
-  );
-
-EFI_STATUS
-BmpFileToImage (
-  IN  UINT8   *FileData,
-  IN  UINTN   FileSizeBytes,
-  OUT VOID    **Result
-  );
-
-VOID
-DrawImage (
-  IN  IMAGE   *Image,
-  IN  UINTN   Width,
-  IN  UINTN   Height,
-  IN  UINTN   ScreenX,
-  IN  UINTN   ScreenY,
-  IN  UINTN   ImageX,
-  IN  UINTN   ImageY
-  );
-
-VOID
-DrawImageCentered (
-  IN  IMAGE   *Image
-  );
-
-VOID
-AnimateImage (
-  IN  IMAGE   *Image
-  );
-
-EFI_STATUS
-EnsureDisplayAvailable (
-  VOID
   );
 
 

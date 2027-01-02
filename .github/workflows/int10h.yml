@@ -1,0 +1,25 @@
+name: Test INT 10h video services
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  emulate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install NASM and Unicorn
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm python3-venv
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --only-binary=:all: unicorn==2.1.4
+      - name: Check the generated handler and exercise its interrupt returns
+        run: '"$RUNNER_TEMP/venv/bin/python" tests/test_int10h.py -v'

@@ -1,0 +1,65 @@
+Test-only change to QEMU for smoke_pe31_display.py --high-vga. Made for and
+tested with QEMU 11.1.4. Both device properties are off by default.
+
+x-64bit-bar       BAR 0, the framebuffer, is a 64-bit BAR. Firmware then maps
+                  it above 4 GiB. The framebuffer BAR of every stock QEMU
+                  adapter with VGA registers is a 32-bit one.
+x-vga-leaves-vbe  A write to the VGA miscellaneous output register ends the
+                  high-resolution (Bochs DISPI) mode. This stands for an
+                  adapter that returns to standard VGA when its registers are
+                  programmed. Stock QEMU VGA stays in high resolution.
+
+--- a/hw/display/vga-pci.c
++++ b/hw/display/vga-pci.c
+@@ -42,6 +42,7 @@
+     PCI_VGA_FLAG_ENABLE_MMIO = 1,
+     PCI_VGA_FLAG_ENABLE_QEXT = 2,
+     PCI_VGA_FLAG_ENABLE_EDID = 3,
++    PCI_VGA_FLAG_64BIT_BAR = 4,
+ };
+ 
+ struct PCIVGAState {
+@@ -250,7 +251,9 @@
+     s->con = qemu_graphic_console_create(DEVICE(dev), 0, s->hw_ops, s);
+ 
+     /* XXX: VGA_RAM_SIZE must be a power of two */
+-    pci_register_bar(&d->dev, 0, PCI_BASE_ADDRESS_MEM_PREFETCH, &s->vram);
++    pci_register_bar(&d->dev, 0, PCI_BASE_ADDRESS_MEM_PREFETCH |
++                     (d->flags & (1 << PCI_VGA_FLAG_64BIT_BAR) ?
++                      PCI_BASE_ADDRESS_MEM_TYPE_64 : 0), &s->vram);
+ 
+     /* mmio bar for vga register access */
+     if (d->flags & (1 << PCI_VGA_FLAG_ENABLE_MMIO)) {
+@@ -337,6 +340,9 @@
+                     PCIVGAState, flags, PCI_VGA_FLAG_ENABLE_QEXT, true),
+     DEFINE_PROP_BIT("edid",
+                     PCIVGAState, flags, PCI_VGA_FLAG_ENABLE_EDID, true),
++    DEFINE_PROP_BIT("x-64bit-bar",
++                    PCIVGAState, flags, PCI_VGA_FLAG_64BIT_BAR, false),
++    DEFINE_PROP_BOOL("x-vga-leaves-vbe", PCIVGAState, vga.vga_leaves_vbe, false),
+     DEFINE_EDID_PROPERTIES(PCIVGAState, edid_info),
+ };
+ 
+--- a/hw/display/vga.c
++++ b/hw/display/vga.c
+@@ -463,6 +463,10 @@
+         break;
+     case VGA_MIS_W:
+         s->msr = val & ~0x10;
++        if (s->vga_leaves_vbe) {
++            vbe_ioport_write_index(s, 0, VBE_DISPI_INDEX_ENABLE);
++            vbe_ioport_write_data(s, 0, VBE_DISPI_DISABLED);
++        }
+         s->update_retrace_info(s);
+         break;
+     case VGA_SEQ_I:
+--- a/hw/display/vga_int.h
++++ b/hw/display/vga_int.h
+@@ -138,6 +138,7 @@
+     bool full_update_text;
+     bool full_update_gfx;
+     bool big_endian_fb;
++    bool vga_leaves_vbe;
+     bool default_endian_fb;
+     bool global_vmstate;
+     /* hardware mouse cursor support */

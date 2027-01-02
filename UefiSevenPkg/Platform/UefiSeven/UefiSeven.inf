@@ -26,26 +26,25 @@
 
 [Sources]
   UefiSeven.c
+  BootConfiguration.c
   Display.c
   Filesystem.c
-  Util.c
+  Hive.c
+  Settings.c
 
 [Packages]
   IntelFrameworkPkg/IntelFrameworkPkg.dec
-  MdeModulePkg/MdeModulePkg.dec
   MdePkg/MdePkg.dec
   OvmfPkg/OvmfPkg.dec
-  SignedCapsulePkg/SignedCapsulePkg.dec
-  UefiCpuPkg/UefiCpuPkg.dec
   UefiSevenPkg/UefiSevenPkg.dec
 
 [LibraryClasses]
+  BaseLib
   BaseMemoryLib
+  CacheMaintenanceLib
   DevicePathLib
-  IniParsingLib
-  IoLib
   MemoryAllocationLib
-  MtrrLib
+  PrintLib
   UefiApplicationEntryPoint
   UefiBootServicesTableLib
   UefiLib
@@ -58,9 +57,12 @@
   gBcdWindowsBootmgrGuid
 
 [Protocols]
+  gEfiPciIoProtocolGuid                 ## CONSUMES
+  gEfiEdidActiveProtocolGuid            ## CONSUMES
+  gEfiGraphicsOutputProtocolGuid        ## CONSUMES
   gEfiLegacyRegionProtocolGuid          ## CONSUMES
   gEfiLegacyRegion2ProtocolGuid         ## CONSUMES
   gEfiLoadedImageProtocolGuid           ## CONSUMES
+  gEfiMemoryAttributeProtocolGuid       ## SOMETIMES_CONSUMES
   gEfiConsoleControlProtocolGuid        ## CONSUMES
   gEfiSimpleFileSystemProtocolGuid
-  gEfiSimpleTextInProtocolGuid
