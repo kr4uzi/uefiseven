@@ -207,7 +207,7 @@ CopyOut:
   add        ax, dx       ; and must not wrap the real mode address space
   jc         .done
   push       di
-  rep cs movsb            ; leaves CF clear
+  cs rep movsb            ; leaves CF clear
   pop        di
 .done:
   pop        dx

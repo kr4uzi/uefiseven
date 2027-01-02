@@ -15,7 +15,7 @@ run_test() {
     gcc -std=gnu11 -Wall -Werror -fshort-wchar -ffunction-sections -fdata-sections \
         -I"$edk/MdePkg/Include/X64" -I"$edk/MdePkg/Include" -I"$edk/MdePkg" -I"$src" \
         -I"$edk/OvmfPkg/Include" -IIntelFrameworkPkg/Include -IUefiSevenPkg/Include \
-        -include "$tmp/AutoGen.h" -Wl,--gc-sections -fsanitize=address,undefined \
+        -include "$tmp/AutoGen.h" -DEFIAPI= -DNO_MSABI_VA_FUNCS -Wl,--gc-sections -fsanitize=address,undefined \
         -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie \
         "tests/$test_name.c" tests/print_lib.c "${@/#/$src/}" -o "$tmp/$test_name"
     "$tmp/$test_name"
