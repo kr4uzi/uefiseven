@@ -207,7 +207,8 @@ CopyOut:
   add        ax, dx       ; and must not wrap the real mode address space
   jc         .done
   push       di
-  cs rep movsb            ; leaves CF clear
+  db         0x2E         ; CS override as a byte: NASM 2 and 3 order it
+  rep movsb               ; differently against REP. Leaves CF clear.
   pop        di
 .done:
   pop        dx
