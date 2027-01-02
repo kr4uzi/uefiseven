@@ -25,7 +25,10 @@ free for any use by then.
   because the firmware goes on then. The exception is a boot manager that
   has changed the vector: its handler may call ours.
 - A page that UefiSeven could not allocate is never written or released,
-  also not with `replace_existing_handler=1`.
+  also not with `replace_existing_handler=1`. That setting therefore only
+  replaces the handler of a program that has left the page free. Firmware with
+  a handler holds the page: EDK II's CSM (`LegacyBiosDxe`) allocates it, and so
+  does OVMF's own shim for Windows 7 (`QemuVideoDxe/VbeShim.c`).
 
 ## If the firmware does not hand it out
 
@@ -122,9 +125,9 @@ QEMU 11.1 with the standard VGA display and WinPE 3.1 x64:
 
 | Firmware | Page zero | Result |
 |---|---|---|
-| bundled with QEMU | allocated | `tests/smoke_pe31_display.py` passes, also with `--high-vga` |
+| bundled with QEMU | allocated | `tests/300_windows/smoke_pe31_display.py` passes, also with `--high-vga` |
 | bundled with QEMU | held by a test program | The prompt appears. After C, Windows runs without a picture, see above. |
-| Debian OVMF 2020.11, which has its own handler | held by the firmware | The handler is kept (`tests/smoke_ovmf.sh`, without Windows). |
+| Debian OVMF 2020.11, which has its own handler | held by the firmware | The handler is kept, also with `replace_existing_handler=1` (tested on 2 January 2027 without Windows by `tests/200_firmware/int10h_cases.py`). |
 | Debian OVMF 2026.11 | refused, mapped | The prompt appears. S turns the virtual machine off. After C, UefiSeven asks about the boot configuration. With the change, Windows runs without a picture. Without it, Windows stops with `0xc0000017`. |
 | the same with the protocol turned on (`-fw_cfg name=opt/org.tianocore/UninstallMemAttrProtocol,string=n`) and the page set to `EFI_MEMORY_RP` by a test program | refused, not mapped | As above. Windows runs without a picture after the change. A build of UefiSeven without the check above caused one itself, at `0x42`. |
 

@@ -147,7 +147,7 @@ setting has its default.
 
 | Setting | Values | Default | Meaning |
 | --- | --- | --- | --- |
-| `replace_existing_handler` | `0`, `1` | `0` | `1` replaces an INT 10h handler that is already installed. |
+| `replace_existing_handler` | `0`, `1` | `0` | `1` replaces an INT 10h handler that is already installed. It has no effect if the firmware [holds the first 4 KiB of memory](docs/page-zero.md#what-uefiseven-keeps-there), as EDK II's CSM does. |
 | `framebuffer_above_4g` | `prompt`, `continue` | `prompt` | `continue` starts Windows without asking if the [framebuffer lies above 4 GiB](#framebuffer-above-4-gib). |
 | `no_vga_registers` | `prompt`, `continue` | `prompt` | `continue` starts Windows without asking if [no card has VGA registers](#displays-without-vga-registers), wherever the framebuffer is. |
 | `page_zero_refused` | `prompt`, `continue` | `prompt` | `continue` starts Windows without asking if the firmware [keeps the first 4 KiB of memory](#firmware-requirement). |
@@ -274,7 +274,7 @@ loader. Building the shim for IA32 cannot boot an X64 Windows loader on
 
 ## Optional Windows PE 3.1 boot test
 
-[create_pe31.py](tests/create_pe31.py) builds a new x64 UEFI test disk.
+[create_pe31.py](tests/300_windows/create_pe31.py) builds a new x64 UEFI test disk.
 It downloads about 559 MiB from Microsoft on the first run. The script
 requests four byte ranges from the [English AIK supplement](https://www.microsoft.com/en-us/download/details.aspx?id=5188)
 and the x64 [KB5073695 package](https://www.catalog.update.microsoft.com/Search.aspx?q=KB5073695).
@@ -287,7 +287,7 @@ With Rust 1.99+ and the X64 build available, run the following from the reposito
 
 ```sh
 cargo install ms-delta --version 0.1.0 --locked --features cli
-python3 tests/create_pe31.py ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi pe31.img
+python3 tests/300_windows/create_pe31.py ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi pe31.img
 ```
 
 The output is a 257 MiB raw disk. UefiSeven runs as `EFI/Boot/bootx64.efi`
@@ -324,7 +324,7 @@ firmware bundled with QEMU 11.1 do. Debian OVMF 2026.11 does not, see
 `mtools`, ImageMagick and English Tesseract OCR, then run the following.
 
 ```sh
-python3 tests/smoke_pe31_display.py pe31.img --screenshot notepad.ppm
+python3 tests/300_windows/smoke_pe31_display.py pe31.img --screenshot notepad.ppm
 ```
 
 The test works on copies of the disk and firmware variables. It checks the
@@ -344,13 +344,13 @@ the same desktop text in 640×480 after Windows has called the handler. The
 disk from `create_pe31.py` sets `framebuffer_above_4g=continue` and
 `no_vga_registers=continue`, since nobody answers a prompt here. No stock QEMU
 adapter with VGA registers has a 64-bit framebuffer BAR. Build QEMU with the
-test-only [qemu-high-vga.patch](tests/qemu-high-vga.patch), made for 11.1.4,
-and put that build first on `PATH`.
+test-only [qemu-high-vga.patch](tests/300_windows/qemu-high-vga.patch), made for 11.1.4,
+and put that build first on `PATH`. With any other QEMU the test is skipped.
 
 ```sh
-(cd ../qemu-11.1.4 && patch -p1 < ../UefiSeven/tests/qemu-high-vga.patch &&
+(cd ../qemu-11.1.4 && patch -p1 < ../UefiSeven/tests/300_windows/qemu-high-vga.patch &&
   mkdir build && cd build && ../configure --target-list=x86_64-softmmu && ninja qemu-system-x86_64)
-PATH="$PWD/../qemu-11.1.4/build:$PATH" python3 tests/smoke_pe31_display.py pe31.img --high-vga --screenshot high.ppm
+PATH="$PWD/../qemu-11.1.4/build:$PATH" python3 tests/300_windows/smoke_pe31_display.py pe31.img --high-vga --screenshot high.ppm
 ```
 
 The address is real: the firmware maps the BAR there, and the test compares
@@ -367,16 +367,17 @@ and the Microsoft loader. This loader uses Microsoft Windows Production PCA
 
 ## Tests
 
+[tests/README.md](tests/README.md) describes the folders, and what each test needs.
 GitHub Actions runs these checks on each pull request.
 
-- `python3 tests/test_int10h.py -v` requires NASM and Python Unicorn 2.1.4.
+- `python3 tests/100_unit/test_int10h.py -v` requires NASM and Python Unicorn 2.1.4.
   It emulates the assembled handler at both addresses, including VBE/DDC,
   invalid requests, a controller without modes, interrupt returns, the exact mode 12h
   register writes, the order of calls that Windows makes at its start and for a
   stop screen, and the failing mode set after that switch. It also covers
   the display record in both of its locations: its fields in the VBE
   answers, its flags and a damaged record.
-- `bash tests/test_efi.sh ../edk2` checks the production settings, file, loader
+- `bash tests/100_unit/run.sh ../edk2` checks the production settings, file, loader
   and display code with mock EFI services and sanitizers on x86-64 Linux. The
   settings are read from files with every kind of mistake and with hostile
   contents. Messages are compared as they appear on the console, and each
@@ -404,11 +405,15 @@ GitHub Actions runs these checks on each pull request.
   outputs, EDID validation, padded rows, stale console modes, loader changes,
   PCI checks for safe access to legacy VGA ports, and which prompt about the
   display appears for which card, address and setting.
-- `bash tests/smoke_ovmf.sh ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi`
-  boots a disposable FAT disk under QEMU, checks that the firmware video
-  handler is preserved and verifies the missing-loader log. It needs an OVMF
-  that still brings such a handler, which EDK II had up to `edk2-stable202405`.
-  Ubuntu packages are `mtools`, `ovmf` and `qemu-system-x86`.
+- `python3 tests/200_firmware/int10h_cases.py ../edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi --firmware-handler present`
+  boots disposable FAT disks under QEMU and checks that a video handler of the
+  firmware is kept, that one of another program is replaced on request, and that
+  UefiSeven installs its own if there is none. The firmware with a handler
+  [stands for a CSM](docs/csm.md#how-the-tests-cover-firmware-with-a-csm), which
+  has not been tested. It also verifies the
+  missing-loader log. Each case creates its situation and checks it before
+  UefiSeven runs, see [tests/200_firmware](tests/200_firmware/README.md).
+  Ubuntu packages are `mtools`, `nasm`, `ovmf` and `qemu-system-x86`.
 
 The tests use no Windows images. Real Windows startup and Secure Boot trust
 must be verified separately. This application does not sign or modify Windows,

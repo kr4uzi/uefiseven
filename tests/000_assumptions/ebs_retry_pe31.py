@@ -21,21 +21,21 @@ call at that tag and lacks it at edk2-stable202211. Older OVMF builds give
 INCONCLUSIVE. The probe is unsigned, so Secure Boot must be off.
 
 The last output line is the verdict. Exit status: 0 CONFIRMED, 3 REFUTED,
-4 INCONCLUSIVE. Any other status is a failure of the test itself.
+4 INCONCLUSIVE, 77 skipped because the hypervisor cannot do what the test
+needs. Any other status is a failure of the test itself.
 """
 import argparse
-import json
-import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from smoke_pe31_display import qemu_command, qmp, read_screen, stop  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from vm import add_arguments, select  # noqa: E402
+from vm.base import Machine  # noqa: E402
+from vm.screen import read_screen  # noqa: E402
 
 CONFIRMED, REFUTED, INCONCLUSIVE = "CONFIRMED", "REFUTED", "INCONCLUSIVE"
 EXIT_STATUS = {CONFIRMED: 0, REFUTED: 3, INCONCLUSIVE: 4}
@@ -93,31 +93,17 @@ def insert_probe(disk, probe):
     subprocess.run(["mcopy", "-i", partition, probe, "::/EFI/Boot/bootx64.efi"], check=True)
 
 
-def run(args, work):
+def run(args, backend, work):
     disk = work / "pe.img"
     shutil.copyfile(args.disk, disk)
-    shutil.copyfile(args.vars, work / "vars.fd")
     insert_probe(disk, args.probe)
-    serial_file = work / "serial"
+    machine = Machine(disk, code=args.code, vars=args.vars and shutil.copyfile(args.vars, work / "vars.fd"))
     ppm = work / "screen.ppm"
-    with subprocess.Popen(qemu_command(args.code), cwd=work, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, text=True) as vm:
-        try:
-            if "QMP" not in json.loads(vm.stdout.readline()):
-                raise RuntimeError("Missing QMP greeting")
-            qmp(vm, "qmp_capabilities")
-            deadline = time.monotonic() + args.timeout
-            serial = b""
-            while time.monotonic() < deadline and vm.poll() is None:
-                serial = serial_file.read_bytes() if serial_file.exists() else b""
-                if settled(serial):
-                    break
-                time.sleep(1)
-            if vm.poll() is None:
-                qmp(vm, "screendump", filename=str(ppm))
-        finally:
-            stop(vm)
-    serial = serial_file.read_bytes() if serial_file.exists() else b""
+    with backend(machine, work) as vm:
+        vm.wait_serial(settled, args.timeout)
+        if vm.running():
+            vm.screenshot(ppm)
+    serial = vm.serial()
     verdict, reason = judge(serial)
 
     for line in MARKER.findall(serial):
@@ -141,23 +127,21 @@ def run(args, work):
 
 
 if __name__ == "__main__":
-    ovmf = Path(os.environ.get("OVMF_DIR", "/usr/share/OVMF"))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("disk", type=Path, help="fresh disk built by create_pe31.py")
     parser.add_argument("--probe", type=Path, required=True, help="probe built by build_probe.sh")
-    parser.add_argument("--screenshot", type=Path, help="new PPM file for the last QEMU screen")
-    parser.add_argument("--code", type=Path, default=ovmf / "OVMF_CODE_4M.fd",
-                        help="read-only firmware, EDK II edk2-stable202302 or newer, Secure Boot off")
-    parser.add_argument("--vars", type=Path, default=ovmf / "OVMF_VARS_4M.fd", help="OVMF variable store to copy")
+    parser.add_argument("--screenshot", type=Path, help="new PPM file for the last screen")
+    add_arguments(parser)
     parser.add_argument("--timeout", type=int, default=300, help="seconds to wait for WinPE")
     args = parser.parse_args()
     for path in (args.disk, args.probe, args.code, args.vars):
-        if not path.is_file():
+        if path and not path.is_file():
             parser.error(f"missing file: {path}")
     if args.screenshot and args.screenshot.exists():
         parser.error("choose a new screenshot path")
-    for tool in ("qemu-system-x86_64", "mren", "mcopy", "mtype"):
+    for tool in ("mren", "mcopy", "mtype"):
         if not shutil.which(tool):
             parser.error(f"missing tool: {tool}")
+    backend = select(args)
     with tempfile.TemporaryDirectory() as tmp:
-        sys.exit(run(args, Path(tmp).resolve()))
+        sys.exit(run(args, backend, Path(tmp).resolve()))

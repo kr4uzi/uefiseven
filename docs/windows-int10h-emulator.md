@@ -100,11 +100,11 @@ Why this location:
    vector must be copied for the handler to be found at all; that the rest
    of the range is copied with it is not stated.
 
-- The emulator tests in `tests/test_int10h.py` cover the handler's side: when
+- The emulator tests in `tests/100_unit/test_int10h.py` cover the handler's side: when
   it writes the byte, when it reads it, and that it never modifies itself.
 
 Result of 1 January 2027, WinPE 3.1 x64 under a patched QEMU with the
-framebuffer above 4 GiB (`tests/smoke_pe31_display.py --high-vga`):
+framebuffer above 4 GiB (`tests/300_windows/smoke_pe31_display.py --high-vga`):
 
 - Until the desktop, Windows called INT 10h three times: AX=4F00h, then
   AX=0012h twice. At the second of these, and again at a stop screen 46
@@ -256,7 +256,7 @@ supports them, see
 5. Windows itself does not read or write these bytes. As with `0x449`, only
    the emulated code, which is our handler, is known to use them.
 
-- `tests/test_int10h.py` covers the handler's side for both locations: every
+- `tests/100_unit/test_int10h.py` covers the handler's side for both locations: every
   field reaches its place in the answers, the flags decide, a damaged record
   offers nothing, an intact record in the other location is ignored, and
   neither the image nor the record is written.

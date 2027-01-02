@@ -20,7 +20,7 @@ with the OVMF firmware that comes with it, 1 January 2027:
 The change happens before Windows has left the firmware's boot services, so in
 the Windows boot manager or in the loader that it starts. UefiSeven reads the
 resolution again at that moment and gives the new one to Windows.
-[smoke_pe31_display.py](../tests/smoke_pe31_display.py) compares it with the
+[smoke_pe31_display.py](../tests/300_windows/smoke_pe31_display.py) compares it with the
 actual picture. We do not know why 1024x768 is chosen.
 
 ## Earlier versions

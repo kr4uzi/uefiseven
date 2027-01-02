@@ -22,4 +22,4 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --only-binary=:all: unicorn==2.1.4
       - name: Check the generated handler and exercise its interrupt returns
-        run: '"$RUNNER_TEMP/venv/bin/python" tests/test_int10h.py -v'
+        run: '"$RUNNER_TEMP/venv/bin/python" tests/100_unit/test_int10h.py -v'

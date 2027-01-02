@@ -272,7 +272,7 @@ Found with an installation of a customised Windows 7 x64 image in QEMU:
 
 ## Tests
 
-`tests/test_boot_configuration.c` runs as part of `tests/test_efi.sh`. It
+`tests/100_unit/test_boot_configuration.c` runs as part of `tests/100_unit/run.sh`. It
 builds its own files, because those of Windows are Microsoft's. A second,
 independent reader checks the complete file after every step. The test also
 covers:
@@ -287,7 +287,7 @@ covers:
 
 Real files can be given to the program as arguments. It does not write to them.
 For fuzzing with libFuzzer, build it with `clang` and the options in
-`tests/test_efi.sh`, but with `-DFUZZ -fsanitize=fuzzer` instead of `-Werror`.
+`tests/100_unit/run.sh`, but with `-DFUZZ -fsanitize=fuzzer` instead of `-Werror`.
 On 2 January 2027, 41.7 million runs found nothing.
 
 ## Sources

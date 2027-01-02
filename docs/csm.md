@@ -123,6 +123,39 @@ shows only that the mechanism exists.
 | No CSM, graphics card with VGA registers | UefiSeven's handler: a picture until the vendor's driver is installed, and a stop screen if the card follows the VGA registers |
 | No CSM, display without VGA registers | Windows makes no INT 10h calls. A picture needs a program inside Windows. |
 
+## How the tests cover firmware with a CSM
+
+**No test runs on a real CSM.** OVMF had to be built specially for one, with
+`-D CSM_ENABLE` and SeaBIOS as `Csm16.bin`. The CSM was removed from EDK II after
+`edk2-stable202311`, and no distribution package is known to contain it.
+
+What a CSM means for UefiSeven is above all this: when it starts, there already
+is an INT 10h handler, and the firmware holds page zero.
+[tests/200_firmware](../tests/200_firmware/README.md) therefore deliberately uses
+an OVMF of which both are true as a **stand-in**. Up to `edk2-stable202405`,
+OVMF's display driver brings a small handler of its own for Windows 7
+(`QemuVideoDxe/VbeShim.c`).
+
+| Case | `UefiSeven.ini` | Result on the stand-in |
+|---|---|---|
+| `csm-like-handler` | default | The handler is kept. This is the normal case with a CSM. |
+| `csm-like-handler-replace` | `replace_existing_handler=1` | The handler is **also** kept. UefiSeven [never writes](page-zero.md#what-uefiseven-keeps-there) to a page zero that it could not allocate. |
+
+The same is expected with EDK II's CSM, whose source code (`LegacyBiosInstall`)
+also allocates page zero, but it has not been tried. The setting does replace the
+handler of a program that has left page zero free. The case
+`program-handler-replace` tests that.
+
+The stand-in does not show:
+
+- whether UefiSeven recognizes a real video BIOS, and Windows works with it
+  afterwards,
+- how a real CSM uses low memory, page zero and the video ROM area,
+- what else is different with a CSM. In EDK II, for example, another display
+  driver (`BiosThunk/VideoDxe`) takes the place of `QemuVideoDxe`.
+
+A test on firmware with a real CSM is an open point.
+
 ## Sources
 
 - *PCI Local Bus Specification 2.2*, sections 6.3.1 (ROM images and code
@@ -131,7 +164,9 @@ shows only that the mechanism exists.
 - Microsoft, *Secure boot*,
   <https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/oem-secure-boot>.
 - EDK II: the CSM in `IntelFrameworkModulePkg/Csm` and later
-  `OvmfPkg/Csm`, up to `edk2-stable202311`.
+  `OvmfPkg/Csm`, up to `edk2-stable202311`. The build is described in
+  `OvmfPkg/Csm/Csm16/ReadMe.txt`, and the use of page zero was read in
+  `OvmfPkg/Csm/LegacyBiosDxe/LegacyBios.c`, both at `edk2-stable202108`.
 - The projects CSMWrap and ReBIOS, which run a video BIOS under UEFI. The
   observations per card come from their source, changelogs and issue lists
   and are reports on single machines.

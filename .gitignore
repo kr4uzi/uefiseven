@@ -1,5 +1,6 @@
 Build/
 cache/
+__pycache__/
 tags/
 compile*.sh
 compile*.bat

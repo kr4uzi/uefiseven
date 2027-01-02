@@ -33,15 +33,17 @@ jobs:
         run: bash uefiseven/build_uefiseven.sh edk2 ${{ matrix.arch }}
       - name: Test loader errors, file handling and logging under sanitizers
         if: matrix.arch == 'X64'
-        run: bash uefiseven/tests/test_efi.sh edk2
-      - name: Boot the X64 application in OVMF and check the missing-loader log
+        run: bash uefiseven/tests/100_unit/run.sh edk2
+      - name: Boot the X64 application in OVMF and check which INT 10h handler is there
         if: matrix.arch == 'X64'
         run: |
           sudo apt-get install -y --no-install-recommends mtools ovmf qemu-system-x86
           image=edk2/Build/UefiSevenPkg/RELEASE_GCC5/X64/UefiSeven.efi
           result=0
-          for machine in q35 pc; do
-            echo "Testing $machine"
-            bash uefiseven/tests/smoke_ovmf.sh "$image" "$machine" || result=1
+          # The firmware of this image has an INT 10h handler. With "present"
+          # no case is skipped, and a firmware without one is an error.
+          for chipset in q35 i440fx; do
+            echo "Testing $chipset"
+            python3 uefiseven/tests/200_firmware/int10h_cases.py "$image" --firmware-handler present --chipset "$chipset" || result=1
           done
           exit "$result"

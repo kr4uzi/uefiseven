@@ -13,6 +13,8 @@ Status of the facts below:
   [Sources](#sources).
 - **Assumed** means inferred and not yet confirmed by a run on Windows or on
   real firmware.
+- **Working assumption** means seen in a test run, but only in the setup
+  that is described with it.
 
 ## Background
 
@@ -56,7 +58,7 @@ not:
 |---|---|
 | A notification for `EVT_SIGNAL_EXIT_BOOT_SERVICES` must not use the memory allocation services, nor call anything that uses them, and should reduce its use of external services "to an absolute minimum". | The legacy region protocols are external services whose implementation is unknown. Calling them here is not compliant. |
 | The event group `EFI_EVENT_GROUP_BEFORE_EXIT_BOOT_SERVICES` is "the last opportunity to use firmware interfaces in the boot environment". | An unlock is allowed here. |
-| If the memory map changed, `ExitBootServices()` fails with `EFI_INVALID_PARAMETER`; the loader must fetch the map and call again. The events are signalled only once. | If the unlock allocates memory, the Windows loader's first call fails and it must retry (assumed that it does; see `tests/assumptions/`). |
+| If the memory map changed, `ExitBootServices()` fails with `EFI_INVALID_PARAMETER`; the loader must fetch the map and call again. The events are signalled only once. | If the unlock allocates memory, the Windows loader's first call fails and it must retry (a [working assumption](#working-assumption-the-windows-7-loader-repeats-exitbootservices)). |
 
 The "before" group has two further limits. It was added in UEFI 2.9, and EDK
 II signals it only from `edk2-stable202302`, so older firmware never sends
@@ -80,8 +82,10 @@ verifies the write and locks again.
 
 - Compliant where the group exists.
 - Works only on recent firmware; on older firmware the result is A.
-- Depends on the assumption that the Windows 7 loader retries
-  `ExitBootServices()` after a changed memory map.
+- Depends on the
+  [working assumption](#working-assumption-the-windows-7-loader-repeats-exitbootservices)
+  that the Windows 7 loader retries `ExitBootServices()` after a changed memory
+  map.
 - Two code paths: one for the reserved page, one for the ROM area.
 
 ### C. Keep the description in page zero if the handler is in the ROM area (implemented)
@@ -119,13 +123,44 @@ The layout and the check byte are described in
 |---|---|---|---|
 | Description current at hand-over, ROM placement | no | on firmware with the "before" group | yes |
 | Firmware services called at exit | none | legacy region protocol | none |
-| Depends on the loader retrying `ExitBootServices()` | no | yes (assumed) | no |
+| Depends on the loader retrying `ExitBootServices()` | no | yes (working assumption) | no |
 | Code paths for the two placements | two | two | one, with two record addresses |
 | New assumption | none | retry | `0x4F0`–`0x4FF` is left alone, ROM placement only |
 | Failure mode if the assumption is wrong | n/a | Windows does not start | no VBE mode offered |
 
 C was chosen. B remains possible should the page zero record turn out not to
 survive on real machines.
+
+### Working assumption: the Windows 7 loader repeats ExitBootServices
+
+**UefiSeven does not rely on this at present.** Only strategy B would:
+
+> If the memory map changes during the first `ExitBootServices()` call, the
+> Windows 7 loader (`winload.efi`) fetches the map again and repeats the call,
+> and Windows then starts normally.
+
+[ebs_retry_pe31.py](../tests/000_assumptions/ebs_retry_pe31.py) tests it. A probe
+in front of UefiSeven allocates one page in the "before" notification, which is
+what an unlock could do. Result of 2 January 2027 with WinPE 3.1 x64, its
+`winload.efi` and the EDK II firmware bundled with QEMU 11.1:
+
+| Call | Status |
+|---|---|
+| 1 | `0x8000000000000002`, `EFI_INVALID_PARAMETER` |
+| 2 | `0x0`, success |
+
+WinPE then started, and `wpeinit` returned 0.
+
+Not covered by this one run:
+
+- other firmware,
+- the updated `winload.efi` of a patched Windows 7, and an installed Windows 7,
+- physical hardware,
+- a second call that fails too.
+
+If the assumption is wrong somewhere, Windows does not start there. So the
+test has to be repeated at least with a patched Windows 7 and on hardware before
+anything in UefiSeven relies on it.
 
 ### What related projects do
 
@@ -149,7 +184,7 @@ standard VGA display, UefiSeven built with EDK II's CLANGPDB toolchain. At the
 time of this run the record was at `0x4F0` for both handler places. The
 handler was in the reserved page:
 
-- `tests/smoke_pe31_display.py` passed. The firmware mode was 1280x800 when
+- `tests/300_windows/smoke_pe31_display.py` passed. The firmware mode was 1280x800 when
   the handler was installed; the loader changed it, and the record written
   at `ExitBootServices` described the final 1024x768 mode that Windows used.
 - Physical `0x4F0`–`0x4FF` held a valid record when `wpeinit` had finished
@@ -224,7 +259,7 @@ processor's cache and reports success although memory never changed.
 
 UefiSeven now flushes the cache lines between write and read-back
 (`WriteBackInvalidateDataCacheRange` from EDK II's `CacheMaintenanceLib`), so
-the comparison reads memory. `tests/test_handoff.c` models this case.
+the comparison reads memory. `tests/100_unit/test_handoff.c` models this case.
 
 Whether real firmware leaves the range in such a state has not been
 observed; the flush costs nothing where it does not.

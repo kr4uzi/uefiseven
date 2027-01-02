@@ -4,15 +4,19 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from unicorn import Uc, UC_ARCH_X86, UC_HOOK_INSN, UC_MODE_16, UC_PROT_EXEC, UC_PROT_READ
 from unicorn import x86_const as x86
-from smoke_pe31_display import ENTRY, IMAGE_RECORD, RECORD_POINTER, RECORD_SUM, monitor_words
 
-SOURCE = Path(__file__).resolve().parents[1] / 'UefiSevenPkg/Platform/UefiSeven'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from handler_image import ENTRY, IMAGE_RECORD, RECORD_POINTER, RECORD_SUM  # noqa: E402
+from vm import monitor_words  # noqa: E402
+
+SOURCE = Path(__file__).resolve().parents[2] / 'UefiSevenPkg/Platform/UefiSeven'
 ROM = 0xc0000
 RETURN = 0x51234
 STACK = 0x8000

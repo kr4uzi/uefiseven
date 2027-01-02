@@ -1179,7 +1179,7 @@ static void repair(UINT8 *store) {
 }
 
 #ifdef FUZZ
-// For libFuzzer: clang with the options in test_efi.sh, but with -DFUZZ and
+// For libFuzzer: clang with the options in run.sh, but with -DFUZZ and
 // -fsanitize=fuzzer instead of -Werror.
 int LLVMFuzzerTestOneInput(const UINT8 *data, size_t n) {
   if (n >= 512) {
